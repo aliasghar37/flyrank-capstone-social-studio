@@ -3,8 +3,8 @@
 Turn one blog post into a reviewed, scheduled multi-platform campaign. A person approves each
 platform-specific variant, and a durable scheduler publishes it **one time, never twice**.
 
-> **Status:** work in progress. Ingestion, variant generation and constraint validation are
-> implemented; review and publishing are not implemented yet.
+> **Status:** work in progress. Ingestion, variant generation, constraint validation and the
+> review workflow are implemented; publishing is not implemented yet.
 
 ## Why this exists
 
@@ -140,8 +140,8 @@ curl -s localhost:4000/api/posts -H 'content-type: application/json' \
   -d '{"url":"https://example.com/blog/post"}'
 ```
 
-A new post returns `201`. Sending the same content again returns `200` with the existing post
-(`"created": false`). URL fetching only allows public http(s) addresses, follows at most 3
+A new post returns `201`. Sending the same content again returns `409 DUPLICATE_POST` with the
+existing post id in `details`. A URL that cannot be fetched returns `422`. URL fetching only allows public http(s) addresses, follows at most 3
 redirects, and stops after 10 seconds or 2 MB.
 
 ## Generating variants
@@ -150,8 +150,10 @@ redirects, and stops after 10 seconds or 2 MB.
 curl -s -X POST localhost:4000/api/posts/$POST_ID/generate
 ```
 
-The response lists the stored `variants` (status `draft`), any `blocked` platforms with the
-rules they broke, and `skipped` platforms that already have a live variant. Every variant is
+The response lists the stored `variants` (status `draft`) and any `blocked` platforms with the
+rules they broke. If the post already has live variants, the call returns
+`409 LIVE_VARIANTS_EXIST`; add `?regenerate=true` to replace drafts (approved and published
+variants are kept and listed under `skipped`). Every variant is
 checked by the validator in `packages/shared/src/validator.ts` before it is stored; a variant
 that breaks a rule is never stored and is logged in `generation_runs`.
 
@@ -163,6 +165,30 @@ curl -s localhost:4000/api/posts/$POST_ID/variants -H 'content-type: application
 # 422 {"error":{"code":"CONSTRAINT_VIOLATION","message":"Variant violates 2 rule(s) for platform 'x': max_length, hashtag_count", "details":[{"rule":"max_length","limit":280,"actual":412,...}]}}
 ```
 
+## Reviewing and scheduling
+
+Every variant starts as `draft`. Only an `approved` variant can be scheduled.
+
+```bash
+curl -s -X POST localhost:4000/api/variants/$VARIANT_ID/schedule -H 'content-type: application/json' \
+  -d '{"scheduledAt":"2026-12-01T09:00:00Z"}'
+# 409 {"error":{"code":"VARIANT_NOT_APPROVED","message":"Variant has status 'draft'; only approved variants can be scheduled","details":[]}}
+
+curl -s -X POST localhost:4000/api/variants/$VARIANT_ID/approve
+curl -s -X POST localhost:4000/api/variants/$VARIANT_ID/schedule -H 'content-type: application/json' \
+  -d '{"scheduledAt":"2026-12-01T09:00:00Z"}'
+# 201 {"slot":{"status":"scheduled","adapterKey":"mock_x","idempotencyKey":"variant:...:slot:...",...}}
+```
+
+- `POST /api/variants/:id/reject` takes an optional `{ "reason": "..." }`.
+- `PATCH /api/variants/:id` with `{ "body": "..." }` re-runs validation and returns the variant to
+  `draft`. A slot that has not started publishing is cancelled, so an edit always needs a new approval.
+- Approve and reject only work on drafts (`409 INVALID_STATUS_TRANSITION`). Published variants cannot
+  be edited (`409 VARIANT_PUBLISHED_IMMUTABLE`).
+- A variant has at most one active slot (`409 VARIANT_ALREADY_SCHEDULED`). A past time returns
+  `400 SCHEDULE_TIME_IN_PAST`. The adapter comes from `config/platforms.json`, or from an optional
+  `"adapter"` field in the request.
+
 ## Current API
 
 | Endpoint | Status |
@@ -171,15 +197,20 @@ curl -s localhost:4000/api/posts/$POST_ID/variants -H 'content-type: application
 | `GET /api/platforms` | Implemented — enabled platforms, adapter map, profiles |
 | `POST /api/posts` | Implemented — ingest `{ "url" }` or `{ "markdown", "title?", "canonicalUrl?" }` |
 | `GET /api/posts`, `GET /api/posts/:id` | Implemented — list and read stored posts |
-| `POST /api/posts/:id/generate` | Implemented — one template variant per enabled platform (optional `{ "platforms": [...] }`) |
+| `POST /api/posts/:id/generate` | Implemented — one template variant per enabled platform (optional `{ "platforms": [...] }`, `?regenerate=true`) |
 | `GET /api/posts/:id/variants` | Implemented — list a post's variants |
 | `POST /api/posts/:id/variants` | Implemented — add a hand-written `{ "platform", "body" }`; `422` names each broken rule |
 | `GET /api/posts/:id/generation-runs` | Implemented — every generation attempt, including blocked output |
-| Review, scheduling, history | Not implemented yet |
+| `GET /api/variants/:id` | Implemented — one variant with its slots |
+| `PATCH /api/variants/:id` | Implemented — edit `{ "body" }`; re-validates and resets to `draft` |
+| `POST /api/variants/:id/approve`, `/reject` | Implemented — review a draft |
+| `POST /api/variants/:id/schedule` | Implemented — `{ "scheduledAt", "adapter?" }`; only approved variants |
+| Publishing, calendar, history | Not implemented yet |
 
 ## Known limitations
 
-- Review, scheduling and dashboard pages are not implemented yet.
+- Scheduled slots are stored but not published yet: adapters, the worker and the dashboard pages
+  come in later phases.
 - Variants are generated from templates only; the optional Groq engine is not wired yet.
 - Auth middleware and Clerk are not wired; `AUTH_MODE=dev` is the only working path.
 - Real adapters need your own Telegram bot or Discord webhook. Without them, use mock adapters.

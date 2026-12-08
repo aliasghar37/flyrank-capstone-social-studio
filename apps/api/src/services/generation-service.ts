@@ -2,6 +2,7 @@ import { extractHashtags, PROFILES, validateVariant } from '@studio/shared';
 import type { Platform, Violation } from '@studio/shared';
 import { generateTemplate } from '../generation/template.js';
 import { HttpError } from '../lib/http-error.js';
+import { constraintViolation } from './constraint-error.js';
 import type { PostRecord, PostsRepository } from '../repositories/posts.js';
 import type { VariantRecord, VariantsRepository } from '../repositories/variants.js';
 import { LiveVariantExistsError } from '../repositories/variants.js';
@@ -33,23 +34,39 @@ export function createGenerationService(deps: {
   }
 
   return {
-    /** Generates one variant per platform from the stored post only. */
+    /**
+     * Generates one variant per platform from the stored post only. Without `regenerate`,
+     * a platform that already has a live variant is refused. With it, a live draft is
+     * rejected once its replacement passes validation; approved and published variants are kept.
+     */
     async generate(
       ownerId: string,
       postId: string,
-      platforms?: string[],
+      options: { platforms?: string[]; regenerate?: boolean } = {},
     ): Promise<GenerationResult> {
       const post = await loadPost(ownerId, postId);
-      const targets = platforms
-        ? [...new Set(platforms)].map(checkPlatform)
+      const targets = options.platforms
+        ? [...new Set(options.platforms)].map(checkPlatform)
         : deps.enabledPlatforms;
       const existing = await deps.variants.listByPost(ownerId, postId);
-      const result: GenerationResult = { variants: [], blocked: [], skipped: [] };
+      const live = existing.filter(
+        (v) => v.status !== 'rejected' && targets.includes(v.platform as Platform),
+      );
 
+      if (live.length > 0 && !options.regenerate) {
+        throw new HttpError(
+          409,
+          'LIVE_VARIANTS_EXIST',
+          `Live variants already exist for: ${live.map((v) => v.platform).join(', ')}. Use ?regenerate=true to replace drafts`,
+          live.map((v) => ({ platform: v.platform, variantId: v.id, status: v.status })),
+        );
+      }
+
+      const result: GenerationResult = { variants: [], blocked: [], skipped: [] };
       for (const platform of targets) {
-        const live = existing.find((v) => v.platform === platform && v.status !== 'rejected');
-        if (live) {
-          result.skipped.push({ platform, reason: `Live variant ${live.id} already exists` });
+        const current = live.find((v) => v.platform === platform);
+        if (current && current.status !== 'draft') {
+          result.skipped.push({ platform, reason: `Variant ${current.id} is ${current.status}` });
           continue;
         }
 
@@ -69,6 +86,14 @@ export function createGenerationService(deps: {
           await deps.variants.logBlocked(run, validation.violations);
           result.blocked.push({ platform, violations: validation.violations });
           continue;
+        }
+
+        if (current) {
+          await deps.variants.review(ownerId, current.id, {
+            status: 'rejected',
+            reviewer: ownerId,
+            reason: 'Replaced by regeneration',
+          });
         }
 
         try {
@@ -94,7 +119,6 @@ export function createGenerationService(deps: {
       return result;
     },
 
-    /** Stores a hand-written variant only if it passes the platform's rules. */
     async createManual(
       ownerId: string,
       postId: string,
@@ -107,14 +131,7 @@ export function createGenerationService(deps: {
       });
 
       if (!validation.passed) {
-        throw new HttpError(
-          422,
-          'CONSTRAINT_VIOLATION',
-          `Variant violates ${validation.violations.length} rule(s) for platform '${platform}': ${validation.violations
-            .map((v) => v.rule)
-            .join(', ')}`,
-          validation.violations,
-        );
+        throw constraintViolation(platform, validation.violations);
       }
 
       try {

@@ -9,14 +9,17 @@ import { logger } from './lib/logger.js';
 import { requireOwner } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { createPostsRepository } from './repositories/posts.js';
+import { createSlotsRepository } from './repositories/slots.js';
 import { createVariantsRepository } from './repositories/variants.js';
 import { healthRouter } from './routes/health.js';
 import { platformsRouter } from './routes/platforms.js';
 import { createPostsRouter } from './routes/posts.js';
+import { createReviewRouter } from './routes/review.js';
 import { createVariantsRouter } from './routes/variants.js';
 import { createGenerationService } from './services/generation-service.js';
-import { loadPlatformConfig } from './services/platform-config.js';
 import { createIngestService } from './services/ingest-service.js';
+import { loadPlatformConfig } from './services/platform-config.js';
+import { createReviewService } from './services/review-service.js';
 
 export const app: Express = express();
 
@@ -30,14 +33,23 @@ app.use(healthRouter);
 app.use('/api', platformsRouter);
 
 const posts = createPostsRepository(pool);
-app.use('/api', requireOwner, createPostsRouter({ posts, ingest: createIngestService(posts) }));
+app.use('/api', requireOwner, createPostsRouter({ ingest: createIngestService(posts) }));
 
+const variants = createVariantsRepository(pool);
+const platformConfig = loadPlatformConfig();
 const generation = createGenerationService({
   posts,
-  variants: createVariantsRepository(pool),
-  enabledPlatforms: loadPlatformConfig().enabled,
+  variants,
+  enabledPlatforms: platformConfig.enabled,
+});
+const review = createReviewService({
+  posts,
+  variants,
+  slots: createSlotsRepository(pool),
+  adapters: platformConfig.adapters,
 });
 app.use('/api', requireOwner, createVariantsRouter({ generation }));
+app.use('/api', requireOwner, createReviewRouter({ review }));
 
 app.use(notFoundHandler);
 app.use(errorHandler);

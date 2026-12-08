@@ -32,7 +32,7 @@ describe.skipIf(!databaseUrl)('posts API', () => {
     const ingest = createIngestService(posts, { allowPrivateHosts: true });
     app = express();
     app.use(express.json());
-    app.use('/api', requireOwner, createPostsRouter({ posts, ingest }));
+    app.use('/api', requireOwner, createPostsRouter({ ingest }));
     app.use(errorHandler);
 
     site = createServer((_req, res) => {
@@ -57,7 +57,6 @@ describe.skipIf(!databaseUrl)('posts API', () => {
     const created = await request(app).post('/api/posts').send({ markdown });
 
     expect(created.status).toBe(201);
-    expect(created.body.created).toBe(true);
     expect(created.body.post).toMatchObject({
       ownerId: 'dev_user',
       sourceType: 'markdown',
@@ -79,9 +78,9 @@ describe.skipIf(!databaseUrl)('posts API', () => {
       .send({ markdown: `${markdown}\n\n`, title: 'Other' });
 
     expect(first.status).toBe(201);
-    expect(second.status).toBe(200);
-    expect(second.body.created).toBe(false);
-    expect(second.body.post.id).toBe(first.body.post.id);
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('DUPLICATE_POST');
+    expect(second.body.error.details).toEqual([{ postId: first.body.post.id }]);
   });
 
   it('ingests a URL and stores the extracted article', async () => {

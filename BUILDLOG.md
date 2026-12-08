@@ -1,1 +1,53 @@
- 
+# Build Log
+
+How I used AI on this project: where it helped, where it was wrong, and what I changed.
+
+I used Claude Code as a coding assistant and together we both followed SPEC DRIVEN DEVELOPMENT (SDD), where I first created a very detailed spec mentioning each and everything related to this project, so agents don't hallucinate and produce the result/output I am expecting. I also designed the database schema at the start so that later changes don't affect the schema and don't require changes again and again in db. AI wrote most of the first drafts of code and tests. 
+But as a software engineer, I read the changes, modified them where needed, ran the tests, checked results by hand, and approved every change myself.
+
+## Phase 1 – Design and scaffolding
+
+**AI helped:** set up the monorepo (API, web app, shared package), Docker Compose, CI, and the first
+draft of the design document and data model.
+
+**AI was wrong:**
+- The Redis and pino-http imports did not work with the NodeNext module setting.
+- The web app's tsconfig used the wrong `rootDir`.
+
+**What I did:** both were corrected during scaffolding, before the first commit.
+
+## Phase 2 – Ingestion and generation
+
+**AI helped:** wrote the ingest endpoint (Markdown and URL), the template generator, the constraint
+validator, and their tests.
+
+**AI was wrong:**
+- `turndown.remove(['img'])` did not remove images from fetched pages, because images have their own
+  rule in Turndown. A unit test caught it, and it was replaced with a custom rule.
+- A scripted edit broke a line that Prettier had already reformatted, which caused a syntax error.
+- When a URL fetch timed out, the error message was empty ("Could not fetch the URL: "). It now falls
+  back to the error code.
+
+**What I did:** I checked the generated variants by hand and found two more bugs:
+- Sentences were split on dots inside file names like `routes.rb`.
+- Nested bold and italic text left stray underscores.
+
+Both were fixed and covered by tests.
+
+## Phase 3 – Review workflow
+
+**AI helped:** wrote the approve, reject, edit and schedule endpoints, the slot repository, and the
+review tests.
+
+**AI was wrong:** I asked for an audit of Phases 1–3 against the assignment and the spec. It found
+places where the earlier code did not match the spec:
+- Sending the same post twice returned 200. The spec says 409 with the existing post id.
+- URL fetch errors returned 502, 504 or 400. The spec says 422.
+- Generating variants again returned 200. The spec says 409 unless `?regenerate=true`.
+- The posts route called the database layer directly, skipping the service layer.
+
+All four were fixed, and the tests were updated.
+
+**What I did:** while collecting proof for EVIDENCE.md, the first test run failed with 22 errors. The
+cause was that Postgres was not running, not a code bug. After starting it, all 86 tests passed.
+

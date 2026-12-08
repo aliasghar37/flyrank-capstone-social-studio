@@ -11,6 +11,9 @@ export interface VariantRecord {
   status: string;
   origin: string;
   validationReport: unknown;
+  rejectionReason: string | null;
+  reviewedBy: string | null;
+  reviewedAt: Date | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -47,7 +50,7 @@ export interface NewGenerationRun {
 }
 
 const VARIANT_COLUMNS = `id, post_id, owner_id, platform, body, hashtags, status, origin,
-  validation_report, version, created_at, updated_at`;
+  validation_report, rejection_reason, reviewed_by, reviewed_at, version, created_at, updated_at`;
 
 interface VariantRow {
   id: string;
@@ -59,6 +62,9 @@ interface VariantRow {
   status: string;
   origin: string;
   validation_report: unknown;
+  rejection_reason: string | null;
+  reviewed_by: string | null;
+  reviewed_at: Date | null;
   version: number;
   created_at: Date;
   updated_at: Date;
@@ -75,11 +81,18 @@ function toVariant(row: VariantRow): VariantRecord {
     status: row.status,
     origin: row.origin,
     validationReport: row.validation_report,
+    rejectionReason: row.rejection_reason,
+    reviewedBy: row.reviewed_by,
+    reviewedAt: row.reviewed_at,
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
+
+export type EditOutcome =
+  | { kind: 'ok'; variant: VariantRecord; cancelledSlots: number }
+  | { kind: 'not_found' | 'published' | 'publishing' };
 
 /** Thrown when the post already has a live (non-rejected) variant for the platform. */
 export class LiveVariantExistsError extends Error {
@@ -135,7 +148,6 @@ export function createVariantsRepository(db: Pool) {
   }
 
   return {
-    /** Stores a generated variant and its generation run together. */
     storeGenerated(variant: NewVariant, run: NewGenerationRun): Promise<VariantRecord> {
       return inTransaction(async (client) => {
         const stored = await insertVariant(client, variant);
@@ -175,6 +187,84 @@ export function createVariantsRepository(db: Pool) {
         [ownerId, postId],
       );
       return result.rows.map(toVariant);
+    },
+
+    async findById(ownerId: string, id: string): Promise<VariantRecord | null> {
+      const result = await db.query<VariantRow>(
+        `SELECT ${VARIANT_COLUMNS} FROM variants WHERE owner_id = $1 AND id = $2`,
+        [ownerId, id],
+      );
+      return result.rows[0] ? toVariant(result.rows[0]) : null;
+    },
+
+    async review(
+      ownerId: string,
+      id: string,
+      decision: { status: 'approved' | 'rejected'; reviewer: string; reason?: string | null },
+    ): Promise<VariantRecord | null> {
+      const result = await db.query<VariantRow>(
+        `UPDATE variants
+         SET status = $3, reviewed_by = $4, reviewed_at = now(), rejection_reason = $5
+         WHERE owner_id = $1 AND id = $2 AND status = 'draft'
+         RETURNING ${VARIANT_COLUMNS}`,
+        [ownerId, id, decision.status, decision.reviewer, decision.reason ?? null],
+      );
+      return result.rows[0] ? toVariant(result.rows[0]) : null;
+    },
+
+    /**
+     * Replaces the body and returns the variant to draft. Any slot that has not started
+     * publishing is cancelled in the same transaction, so an edited text never goes out
+     * under an old approval.
+     */
+    edit(
+      ownerId: string,
+      id: string,
+      update: { body: string; hashtags: string[]; validationReport: object },
+    ): Promise<EditOutcome> {
+      return inTransaction(async (client) => {
+        const locked = await client.query<{ status: string; platform: string }>(
+          `SELECT status, platform FROM variants WHERE owner_id = $1 AND id = $2 FOR UPDATE`,
+          [ownerId, id],
+        );
+        const status = locked.rows[0]?.status;
+        if (!status) return { kind: 'not_found' };
+        if (status === 'published') return { kind: 'published' };
+
+        const busy = await client.query(
+          `SELECT 1 FROM slots WHERE variant_id = $1 AND status IN ('publishing', 'uncertain')`,
+          [id],
+        );
+        if (busy.rowCount) return { kind: 'publishing' };
+
+        const cancelled = await client.query(
+          `UPDATE slots SET status = 'cancelled', cancel_reason = 'variant edited after scheduling'
+           WHERE variant_id = $1 AND status IN ('scheduled', 'retry_wait')`,
+          [id],
+        );
+
+        try {
+          const result = await client.query<VariantRow>(
+            `UPDATE variants
+             SET body = $3, hashtags = $4, validation_report = $5, status = 'draft',
+                 reviewed_by = NULL, reviewed_at = NULL, rejection_reason = NULL
+             WHERE owner_id = $1 AND id = $2
+             RETURNING ${VARIANT_COLUMNS}`,
+            [ownerId, id, update.body, update.hashtags, update.validationReport],
+          );
+          return {
+            kind: 'ok',
+            variant: toVariant(result.rows[0]!),
+            cancelledSlots: cancelled.rowCount ?? 0,
+          };
+        } catch (error) {
+          // Reopening a rejected variant while another live one exists for the platform.
+          if (isUniqueViolation(error, 'variants_live_platform_uq')) {
+            throw new LiveVariantExistsError(locked.rows[0]!.platform);
+          }
+          throw error;
+        }
+      });
     },
 
     async listRuns(ownerId: string, postId: string): Promise<GenerationRunRecord[]> {

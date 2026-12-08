@@ -8,7 +8,7 @@ import {
 import type { FetchOptions } from '../ingestion/url-fetcher.js';
 import { fetchUrl } from '../ingestion/url-fetcher.js';
 import { HttpError } from '../lib/http-error.js';
-import type { PostRecord, PostsRepository } from '../repositories/posts.js';
+import type { PostRecord, PostSummary, PostsRepository } from '../repositories/posts.js';
 
 export type IngestInput =
   | { kind: 'url'; url: string }
@@ -56,6 +56,14 @@ export function createIngestService(posts: PostsRepository, fetchOptions: FetchO
         contentMarkdown: content,
         contentHash: hashContent(content),
       });
+    },
+
+    get(ownerId: string, id: string): Promise<PostRecord | null> {
+      return posts.findById(ownerId, id);
+    },
+
+    list(ownerId: string, limit: number): Promise<PostSummary[]> {
+      return posts.listByOwner(ownerId, limit);
     },
   };
 }

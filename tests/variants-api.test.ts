@@ -36,7 +36,7 @@ describe.skipIf(!databaseUrl)('variants API', () => {
     });
     app = express();
     app.use(express.json());
-    app.use('/api', requireOwner, createPostsRouter({ posts, ingest: createIngestService(posts) }));
+    app.use('/api', requireOwner, createPostsRouter({ ingest: createIngestService(posts) }));
     app.use('/api', requireOwner, createVariantsRouter({ generation }));
     app.use(errorHandler);
   });
@@ -78,12 +78,32 @@ The queue is there to wake workers up on time, and nothing more.`;
     expect(new Set(first.body.variants.map((v: { body: string }) => v.body)).size).toBe(4);
 
     const second = await request(app).post(`/api/posts/${postId}/generate`).send();
-    expect(second.status).toBe(200);
-    expect(second.body.variants).toEqual([]);
-    expect(second.body.skipped).toHaveLength(4);
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('LIVE_VARIANTS_EXIST');
+    expect(second.body.error.details).toHaveLength(4);
 
     const list = await request(app).get(`/api/posts/${postId}/variants`);
     expect(list.body.variants).toHaveLength(4);
+  });
+
+  it('regenerate replaces drafts and keeps approved variants', async () => {
+    const postId = await createPost(`${article}\n\nRegenerate run.`, sourceUrl);
+    const first = await request(app).post(`/api/posts/${postId}/generate`).send();
+    const x = first.body.variants.find((v: { platform: string }) => v.platform === 'x');
+    await pool.query(
+      `UPDATE variants SET status = 'approved', reviewed_by = 'dev_user', reviewed_at = now() WHERE id = $1`,
+      [x.id],
+    );
+
+    const res = await request(app).post(`/api/posts/${postId}/generate?regenerate=true`).send();
+    expect(res.status).toBe(201);
+    expect(res.body.variants).toHaveLength(3);
+    expect(res.body.skipped).toEqual([{ platform: 'x', reason: `Variant ${x.id} is approved` }]);
+
+    const all = (await request(app).get(`/api/posts/${postId}/variants`)).body.variants;
+    const replaced = all.filter((v: { status: string }) => v.status === 'rejected');
+    expect(replaced).toHaveLength(3);
+    expect(replaced[0].rejectionReason).toBe('Replaced by regeneration');
   });
 
   it('can generate for selected platforms only', async () => {

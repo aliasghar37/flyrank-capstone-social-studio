@@ -43,7 +43,7 @@ export async function fetchUrl(
     if (status >= 300 && status < 400 && response.headers.location) {
       response.resume();
       if (redirects >= settings.maxRedirects) {
-        throw new HttpError(502, 'URL_FETCH_FAILED', 'Too many redirects');
+        throw new HttpError(422, 'URL_FETCH_FAILED', 'Too many redirects');
       }
       url = parseUrl(new URL(response.headers.location, url).toString());
       continue;
@@ -51,7 +51,7 @@ export async function fetchUrl(
 
     if (status < 200 || status >= 300) {
       response.resume();
-      throw new HttpError(502, 'URL_FETCH_FAILED', `The page returned HTTP ${status}`);
+      throw new HttpError(422, 'URL_FETCH_FAILED', `The page returned HTTP ${status}`);
     }
 
     const contentType = (response.headers['content-type'] ?? '')
@@ -133,7 +133,7 @@ function request(
       reject(
         error instanceof HttpError
           ? error
-          : new HttpError(502, 'URL_FETCH_FAILED', `Could not fetch the URL: ${describe(error)}`),
+          : new HttpError(422, 'URL_FETCH_FAILED', `Could not fetch the URL: ${describe(error)}`),
       );
     });
   });
@@ -159,7 +159,7 @@ function readBody(response: IncomingMessage, maxBytes: number): Promise<string> 
       reject(
         error instanceof HttpError
           ? error
-          : new HttpError(502, 'URL_FETCH_FAILED', `Could not read the page: ${error.message}`),
+          : new HttpError(422, 'URL_FETCH_FAILED', `Could not read the page: ${error.message}`),
       ),
     );
   });
@@ -167,14 +167,14 @@ function readBody(response: IncomingMessage, maxBytes: number): Promise<string> 
 
 function notAllowed(): HttpError {
   return new HttpError(
-    400,
+    422,
     'URL_NOT_ALLOWED',
     'URLs that point to private or local addresses are not allowed',
   );
 }
 
 function timeout(): HttpError {
-  return new HttpError(504, 'URL_FETCH_TIMEOUT', 'The page took too long to respond');
+  return new HttpError(422, 'URL_FETCH_TIMEOUT', 'The page took too long to respond');
 }
 
 function describe(error: Error & { code?: string }): string {

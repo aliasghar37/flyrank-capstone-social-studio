@@ -7,6 +7,7 @@ import type { GenerationService } from '../services/generation-service.js';
 const generateBody = z
   .strictObject({ platforms: z.array(z.string()).min(1).optional() })
   .optional();
+const generateQuery = z.object({ regenerate: z.enum(['true', 'false']).optional() });
 const manualBody = z.strictObject({
   platform: z.string().min(1),
   body: z.string().max(10_000),
@@ -23,11 +24,11 @@ export function createVariantsRouter(deps: { generation: GenerationService }): R
 
   router.post('/posts/:id/generate', async (req, res) => {
     const body = generateBody.parse(req.body ?? undefined);
-    const result = await deps.generation.generate(
-      ownerId(res),
-      postId(req.params.id),
-      body?.platforms,
-    );
+    const { regenerate } = generateQuery.parse(req.query);
+    const result = await deps.generation.generate(ownerId(res), postId(req.params.id), {
+      platforms: body?.platforms,
+      regenerate: regenerate === 'true',
+    });
     res.status(result.variants.length > 0 ? 201 : 200).json(result);
   });
 

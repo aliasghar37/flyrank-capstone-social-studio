@@ -20,7 +20,6 @@ export interface ConstraintProfile {
   };
 }
 
-// Rule ids reported by the validator for each violation.
 export const RULE_IDS = [
   'max_length',
   'min_length',
