@@ -3,14 +3,19 @@ import { env } from './config/env.js';
 import { pool } from './db/pool.js';
 import { redis } from './db/redis.js';
 import { logger } from './lib/logger.js';
-import { processPublishSlot } from './processors/publish.js';
+import type { PublishJobData } from './processors/publish.js';
+import { processor } from './processors/setup.js';
 import { PUBLISH_QUEUE_NAME } from './queues/publish.js';
 import { startReconciler } from './reconciler/index.js';
 
-const worker = new Worker(PUBLISH_QUEUE_NAME, processPublishSlot, {
-  connection: redis,
-  concurrency: 5,
-});
+const worker = new Worker<PublishJobData>(
+  PUBLISH_QUEUE_NAME,
+  (job) => processor.publishSlot(job.data.slotId),
+  {
+    connection: redis,
+    concurrency: 5,
+  },
+);
 
 worker.on('completed', (job) => {
   logger.info({ jobId: job.id }, 'publish job completed');

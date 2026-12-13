@@ -10,11 +10,11 @@ docker compose up -d postgres            # Postgres on host port 5433
 TEST_DATABASE_URL=postgresql://studio:studio@localhost:5433/studio npx vitest run --reporter=verbose
 ```
 
-Full suite result:
+Full suite result (after Phase 4):
 
 ```
- Test Files  7 passed (7)
-      Tests  86 passed (86)
+ Test Files  9 passed (9)
+      Tests  100 passed (100)
 ```
 
 The curl transcripts were run against the API started locally on port 4010
@@ -26,10 +26,10 @@ nothing else is edited.
 | Ingestion | Done, proof below |
 | Constraint profiles enforced by code | Done, proof below |
 | Review workflow | Done, proof below |
-| Adapter layer | Not yet (Phase 4) |
-| Idempotent publish | Not yet (Phase 4) |
+| Adapter layer | Done, proof below |
+| Idempotent publish | Done for repeated and concurrent calls, proof below. Crash and restart proof comes with Phase 5 |
 | Durable scheduling | Not yet (Phase 5) |
-| Publish history | Not yet (Phase 5) |
+| Publish history | Recorded and readable through the API (below). Dashboard page comes in Phase 5 |
 | Secrets clean | To be checked before submission |
 | README | To be finished in Phase 5 |
 
@@ -227,11 +227,130 @@ An unapproved variant cannot be scheduled (steps 1 and 6: 409). An approved one 
 
 ---
 
+## Adapter layer
+
+One `SocialPublisher` interface (`packages/shared/src/types.ts`). One real adapter (Discord webhook) and two mocks (`mock_x`, `mock_linkedin`). A Telegram adapter is also written, but this machine has no bot (BotFather would not create one), so it is unconfigured. The registry in `apps/worker/src/adapters/registry.ts` is the only code that maps a key to a class.
+
+Tests:
+
+```
+ ✓ tests/adapter-boundary.test.ts > adapter boundary > nothing outside adapters/ imports a platform adapter
+ ✓ tests/publish.test.ts > publish processor > FORCE_ADAPTER sends a Discord slot through mock_x without touching Discord
+ ✓ tests/publish.test.ts > publish processor > fails with ADAPTER_NOT_CONFIGURED when the adapter has no credentials
+ ✓ tests/publish.test.ts > publish processor > refuses to schedule to an unconfigured real adapter with 422
+ ✓ tests/publish.test.ts > publish processor > shows the mock post as an HTML preview and lists it in history
+```
+
+Swap transcript: a slot scheduled to Discord, published with only an environment variable changed.
+No code was changed:
+
+```
+$ curl -X POST /api/variants/<id>/schedule -d '{"scheduledAt":"…","adapter":"discord"}'
+slot 0e573e18-6ec8-416d-98a5-8e690baa4d7d (adapterKey discord)
+
+$ FORCE_ADAPTER=mock_x pnpm --filter @studio/worker publish:now 0e573e18-6ec8-416d-98a5-8e690baa4d7d 3
+{"slotId":"0e573e18-6ec8-416d-98a5-8e690baa4d7d","calls":3,"outcomes":["published","skipped","skipped"]}
+
+$ curl /api/slots/0e573e18-6ec8-416d-98a5-8e690baa4d7d
+{"slotAdapter":"discord","status":"published","attempts":[{"adapterKey":"mock_x","status":"succeeded",
+ "externalUrl":"http://localhost:4010/preview/mock_x/620ae548-4cb6-48a4-91c5-fb44cd890c0c"}]}
+
+$ curl http://localhost:4010/preview/mock_x/620ae548-4cb6-48a4-91c5-fb44cd890c0c
+HTTP 200 text/html; charset=utf-8
+(card text) Swap test: this variant was scheduled to Discord but forced through mock_x. https://example.com/blog/phase4-1796751271 #backend
+```
+
+An unconfigured real adapter is refused, never quietly replaced by a mock:
+
+```
+$ curl -X POST /api/variants/<telegram variant>/schedule -d '{"scheduledAt":"…"}'
+HTTP 422
+{"error":{"code":"ADAPTER_NOT_CONFIGURED","message":"Adapter 'telegram' is not configured; set TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID or schedule with another adapter",
+ "details":[{"adapter":"telegram","missing":["TELEGRAM_BOT_TOKEN","TELEGRAM_CHAT_ID"]}]}}
+```
+
+---
+
+## Idempotent publish
+
+The same variant and slot never post two times. The key is `variant:{variantId}:slot:{slotId}`.
+Protection: one active slot per variant, an atomic claim, an attempt journal written before the
+network call, and a database index that allows one success per slot.
+
+Tests:
+
+```
+ ✓ tests/publish.test.ts > publish processor > publishes once when called 10 times at the same moment (mock adapter)
+ ✓ tests/publish.test.ts > publish processor > a repeat call after success does nothing
+ ✓ tests/publish.test.ts > publish processor > sends exactly one Discord message when called 5 times at once
+ ✓ tests/publish.test.ts > publish processor > cancels instead of publishing when the variant is no longer approved
+ ✓ tests/publish.test.ts > publish processor > a 429 moves the slot to retry_wait using the platform delay
+ ✓ tests/publish.test.ts > publish processor > a 400 fails the slot without a retry
+ ✓ tests/publish.test.ts > publish processor > a timeout after sending marks the slot uncertain and never retries it
+ ✓ tests/publish.test.ts > publish processor > a mock adapter resolves an unclear result by looking up the idempotency key
+ ✓ tests/publish.test.ts > publish processor > never stores the webhook URL in history
+ ✓ tests/review-api.test.ts > review workflow API > creates exactly one slot when schedule is called five times at once
+```
+
+The Discord test uses a fake HTTP client that counts requests: 5 concurrent calls, 1 request sent.
+
+## Phase 4 gate: a real message, and a repeated publish creates one post
+
+Live run against my own Discord channel. The variant was approved and scheduled to `discord`, then
+publish was called 5 times at the same moment, and once more afterwards:
+
+```
+$ curl -X POST /api/variants/670dfc7e-75e6-4259-8f57-3d9a3de4fa77/schedule -d '{"scheduledAt":"…"}'
+{"id":"ba4a8d8b-c1c8-470f-8e5b-abdd5a909d2b","adapterKey":"discord","status":"scheduled",
+ "idempotencyKey":"variant:670dfc7e-75e6-4259-8f57-3d9a3de4fa77:slot:ba4a8d8b-c1c8-470f-8e5b-abdd5a909d2b"}
+
+$ pnpm --filter @studio/worker publish:now ba4a8d8b-c1c8-470f-8e5b-abdd5a909d2b 5
+{"slotId":"ba4a8d8b-c1c8-470f-8e5b-abdd5a909d2b","calls":5,"outcomes":["skipped","skipped","skipped","skipped","published"]}
+
+$ pnpm --filter @studio/worker publish:now ba4a8d8b-c1c8-470f-8e5b-abdd5a909d2b 1
+{"slotId":"ba4a8d8b-c1c8-470f-8e5b-abdd5a909d2b","calls":1,"outcomes":["skipped"]}
+
+$ curl /api/slots/ba4a8d8b-c1c8-470f-8e5b-abdd5a909d2b
+{
+  "slot": {
+    "status": "published",
+    "adapterKey": "discord",
+    "externalUrl": "https://discord.com/channels/1579911622321766492/1579911623139663964/1579914113881210972",
+    "publishedAt": "2026-12-08T17:34:39.119Z",
+    "attemptCount": 1
+  },
+  "attempts": [
+    {
+      "attemptNo": 1,
+      "adapterKey": "discord",
+      "status": "succeeded",
+      "externalUrl": "https://discord.com/channels/1579911622321766492/1579911623139663964/1579914113881210972",
+      "workerId": "ali-computer-35132"
+    }
+  ]
+}
+```
+
+The message appeared once in the channel. The variant is now `published`.
+
+<!-- Add a screenshot of the Discord channel here showing the single message. -->
+
+Publish history (`GET /api/history?limit=3`), newest first:
+
+```
+{"platform":"x","adapterKey":"mock_x","status":"succeeded","externalUrl":"http://localhost:4010/preview/mock_x/620ae548-4cb6-48a4-91c5-fb44cd890c0c"}
+{"platform":"discord","adapterKey":"discord","status":"succeeded","externalUrl":"https://discord.com/channels/1579911622321766492/1579911623139663964/1579914113881210972"}
+{"platform":"x","adapterKey":"mock_x","status":"succeeded","externalUrl":"http://localhost:4000/preview/mock_x/5b52ae94-d47d-4aab-b4a3-2caeaf5dd1b2"}
+```
+
+The third row comes from the test suite, which uses port 4000 in its preview links.
+
+---
+
 ## Still to prove
 
-- **Adapter layer**: SocialPublisher interface, Telegram adapter, two mock adapters, swap through config (Phase 4).
-- **Idempotent publish**: a repeated publish call gives exactly one post (Phase 4). The schedule test above
-  (five concurrent calls, one slot) covers scheduling only, not publishing.
-- **Durable scheduling**: worker killed mid-batch and restarted with zero duplicates (Phase 5).
-- **Publish history**: every attempt recorded and visible (Phase 5).
+- **Idempotent publish under a crash**: worker killed mid-publish and restarted, still one post (Phase 5 crash demo).
+- **Durable scheduling**: slots publish at their time; worker killed mid-batch and restarted with zero duplicates (Phase 5).
+- **Publish history page** in the dashboard (Phase 5). The API part is above.
+- **Real adapter `uncertain` -> resolve -> one success** sequence (Phase 5, needs the resolve endpoint).
 - **Secrets clean**: `git grep` for tokens and a check of `.env.example` (before submission).

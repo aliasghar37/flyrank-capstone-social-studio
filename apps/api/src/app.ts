@@ -8,15 +8,19 @@ import { pool } from './db/pool.js';
 import { logger } from './lib/logger.js';
 import { requireOwner } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import { createHistoryRepository } from './repositories/history.js';
 import { createPostsRepository } from './repositories/posts.js';
 import { createSlotsRepository } from './repositories/slots.js';
 import { createVariantsRepository } from './repositories/variants.js';
 import { healthRouter } from './routes/health.js';
+import { createHistoryRouter } from './routes/history.js';
 import { platformsRouter } from './routes/platforms.js';
 import { createPostsRouter } from './routes/posts.js';
+import { createPreviewRouter } from './routes/preview.js';
 import { createReviewRouter } from './routes/review.js';
 import { createVariantsRouter } from './routes/variants.js';
 import { createGenerationService } from './services/generation-service.js';
+import { createHistoryService } from './services/history-service.js';
 import { createIngestService } from './services/ingest-service.js';
 import { loadPlatformConfig } from './services/platform-config.js';
 import { createReviewService } from './services/review-service.js';
@@ -42,14 +46,24 @@ const generation = createGenerationService({
   variants,
   enabledPlatforms: platformConfig.enabled,
 });
+const slots = createSlotsRepository(pool);
+const history = createHistoryService({ history: createHistoryRepository(pool), slots });
 const review = createReviewService({
   posts,
   variants,
-  slots: createSlotsRepository(pool),
+  slots,
   adapters: platformConfig.adapters,
+  adapterEnv: {
+    TELEGRAM_BOT_TOKEN: env.TELEGRAM_BOT_TOKEN,
+    TELEGRAM_CHAT_ID: env.TELEGRAM_CHAT_ID,
+    DISCORD_WEBHOOK_URL: env.DISCORD_WEBHOOK_URL,
+  },
+  forceAdapter: env.FORCE_ADAPTER,
 });
 app.use('/api', requireOwner, createVariantsRouter({ generation }));
 app.use('/api', requireOwner, createReviewRouter({ review }));
+app.use('/api', requireOwner, createHistoryRouter({ history }));
+app.use(createPreviewRouter({ history }));
 
 app.use(notFoundHandler);
 app.use(errorHandler);

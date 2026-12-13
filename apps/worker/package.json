@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "publish:now": "tsx src/cli/publish-now.ts",
     "clean": "rm -rf dist"
   },
   "dependencies": {

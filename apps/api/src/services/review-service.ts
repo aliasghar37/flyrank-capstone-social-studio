@@ -1,4 +1,10 @@
-import { extractHashtags, PROFILES, validateVariant } from '@studio/shared';
+import {
+  extractHashtags,
+  isAdapterKey,
+  missingAdapterVars,
+  PROFILES,
+  validateVariant,
+} from '@studio/shared';
 import type { Platform } from '@studio/shared';
 import { HttpError } from '../lib/http-error.js';
 import type { PostsRepository } from '../repositories/posts.js';
@@ -13,6 +19,10 @@ export function createReviewService(deps: {
   slots: SlotsRepository;
   /** Platform -> adapter key, from config/platforms.json. */
   adapters: Partial<Record<Platform, string>>;
+  /** Environment holding adapter credentials. Real adapters without them are refused. */
+  adapterEnv?: Record<string, string | undefined>;
+  /** FORCE_ADAPTER: every publish goes through this adapter, so only it must be configured. */
+  forceAdapter?: string;
   now?: () => Date;
 }) {
   const now = deps.now ?? (() => new Date());
@@ -136,6 +146,20 @@ export function createReviewService(deps: {
         throw new HttpError(400, 'UNKNOWN_ADAPTER', `Adapter '${adapterKey}' is not configured`, [
           { adapters: [...knownAdapters] },
         ]);
+      }
+
+      // No silent fallback to a mock: an unconfigured real adapter is refused here.
+      const publishVia = deps.forceAdapter || adapterKey;
+      const missing = isAdapterKey(publishVia)
+        ? missingAdapterVars(publishVia, deps.adapterEnv ?? {})
+        : [];
+      if (missing.length) {
+        throw new HttpError(
+          422,
+          'ADAPTER_NOT_CONFIGURED',
+          `Adapter '${publishVia}' is not configured; set ${missing.join(', ')} or schedule with another adapter`,
+          [{ adapter: publishVia, missing }],
+        );
       }
 
       const outcome = await deps.slots.create({

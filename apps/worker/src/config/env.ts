@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { config } from 'dotenv';
+import { ADAPTER_KEYS } from '@studio/shared';
 import { z } from 'zod';
 import { repoRoot } from '../lib/repo-root.js';
 
@@ -10,7 +11,11 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
   PLATFORMS_CONFIG_PATH: z.string().default('./config/platforms.json'),
-  FORCE_ADAPTER: z.string().default(''),
+  PUBLIC_API_URL: z.string().url().default('http://localhost:4000'),
+  FORCE_ADAPTER: z.union([z.literal(''), z.enum(ADAPTER_KEYS)]).default(''),
+  TELEGRAM_BOT_TOKEN: z.string().optional(),
+  TELEGRAM_CHAT_ID: z.string().optional(),
+  DISCORD_WEBHOOK_URL: z.string().optional(),
   PUBLISH_LEASE_SECONDS: z.coerce.number().int().positive().default(60),
   MAX_PUBLISH_ATTEMPTS: z.coerce.number().int().positive().default(5),
   RECONCILE_INTERVAL_SECONDS: z.coerce.number().int().positive().default(30),
@@ -18,7 +23,7 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((value) => value === 'true'),
-  CRASH_AT: z.string().default(''),
+  CRASH_AT: z.enum(['', 'after_claim', 'after_mark', 'after_send']).default(''),
 });
 
 const parsed = envSchema.safeParse(process.env);

@@ -51,3 +51,15 @@ All four were fixed, and the tests were updated.
 **What I did:** while collecting proof for EVIDENCE.md, the first test run failed with 22 errors. The
 cause was that Postgres was not running, not a code bug. After starting it, all 86 tests passed.
 
+
+## Phase 4 – Adapters and idempotent publish
+
+**AI helped:** in writing and fixing the Discord, Telegram and two mock adapters, the adapter registry, the publish processor (claim, approval re-check, attempt journal, send, record), the history and preview endpoints, and the tests.
+
+**AI was wrong:**
+- One test set a variant back to `draft` with a direct SQL update but did not clear the reviewer   fields, so the database rejected it with a check constraint error. The test was fixed; the constraint was right.
+
+**What I did:** Telegram's BotFather would not let me create a bot, so I chose Discord as the real
+platform, which the assignment allows. I also had to decide what happens when the worker stops
+right after sending to Discord, before the result is saved. Discord cannot tell us if the message
+went out. I chose to mark the slot `uncertain` and resolve it by hand, so it never posts twice.

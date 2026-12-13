@@ -9,7 +9,9 @@ export interface SlotRecord {
   status: string;
   idempotencyKey: string;
   attemptCount: number;
+  externalId: string | null;
   externalUrl: string | null;
+  lastError: string | null;
   publishedAt: Date | null;
   cancelReason: string | null;
   createdAt: Date;
@@ -25,7 +27,9 @@ interface SlotRow {
   status: string;
   idempotency_key: string;
   attempt_count: number;
+  external_id: string | null;
   external_url: string | null;
+  last_error: string | null;
   published_at: Date | null;
   cancel_reason: string | null;
   created_at: Date;
@@ -33,7 +37,7 @@ interface SlotRow {
 }
 
 const SLOT_COLUMNS = `id, variant_id, owner_id, adapter_key, scheduled_at, status, idempotency_key,
-  attempt_count, external_url, published_at, cancel_reason, created_at, updated_at`;
+  attempt_count, external_id, external_url, last_error, published_at, cancel_reason, created_at, updated_at`;
 
 function toSlot(row: SlotRow): SlotRecord {
   return {
@@ -45,7 +49,9 @@ function toSlot(row: SlotRow): SlotRecord {
     status: row.status,
     idempotencyKey: row.idempotency_key,
     attemptCount: row.attempt_count,
+    externalId: row.external_id,
     externalUrl: row.external_url,
+    lastError: row.last_error,
     publishedAt: row.published_at,
     cancelReason: row.cancel_reason,
     createdAt: row.created_at,
@@ -90,6 +96,14 @@ export function createSlotsRepository(db: Pool) {
         }
         throw error;
       }
+    },
+
+    async findById(ownerId: string, id: string): Promise<SlotRecord | null> {
+      const result = await db.query<SlotRow>(
+        `SELECT ${SLOT_COLUMNS} FROM slots WHERE owner_id = $1 AND id = $2`,
+        [ownerId, id],
+      );
+      return result.rows[0] ? toSlot(result.rows[0]) : null;
     },
 
     async listByVariant(ownerId: string, variantId: string): Promise<SlotRecord[]> {

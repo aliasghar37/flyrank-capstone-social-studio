@@ -3,8 +3,9 @@
 Turn one blog post into a reviewed, scheduled multi-platform campaign. A person approves each
 platform-specific variant, and a durable scheduler publishes it **one time, never twice**.
 
-> **Status:** work in progress. Ingestion, variant generation, constraint validation and the
-> review workflow are implemented; publishing is not implemented yet.
+> **Status:** work in progress. Ingestion, variant generation, constraint validation, the review
+> workflow, the publisher adapters and idempotent publish are implemented. The timed scheduler
+> (BullMQ wake-up and reconciler) comes next; until then a slot is published with `publish:now`.
 
 ## Why this exists
 
@@ -189,6 +190,43 @@ curl -s -X POST localhost:4000/api/variants/$VARIANT_ID/schedule -H 'content-typ
   `400 SCHEDULE_TIME_IN_PAST`. The adapter comes from `config/platforms.json`, or from an optional
   `"adapter"` field in the request.
 
+## Publishing
+
+Every publish goes through one `SocialPublisher` interface. `apps/worker/src/adapters/registry.ts`
+maps an adapter key to a class; nothing else imports a platform adapter (a test enforces this).
+
+| Adapter key | Kind | Needs |
+|---|---|---|
+| `discord` | Real: channel webhook | `DISCORD_WEBHOOK_URL` |
+| `telegram` | Real: Bot API `sendMessage` | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
+| `mock_x`, `mock_linkedin` | Mock: stored in `mock_posts`, shown at `/preview/:adapter/:id` | nothing |
+
+Swapping an adapter is configuration only: edit `config/platforms.json` (applies to new slots), pass
+`"adapter"` when scheduling, or set `FORCE_ADAPTER=mock_x` (applies to every unpublished slot at
+publish time). Scheduling to a real adapter without its variables returns
+`422 ADAPTER_NOT_CONFIGURED`; there is no silent fallback to a mock.
+
+Publish a scheduled slot now (the number runs that many calls at once, to show it posts once):
+
+```bash
+pnpm --filter @studio/worker publish:now $SLOT_ID 5
+# {"slotId":"...","calls":5,"outcomes":["skipped","skipped","skipped","skipped","published"]}
+curl -s localhost:4000/api/slots/$SLOT_ID      # slot with every attempt and the live link
+curl -s localhost:4000/api/history             # all attempts, newest first
+```
+
+One variant in one slot posts at most once:
+
+1. One active slot per variant, and a unique idempotency key `variant:{variantId}:slot:{slotId}`.
+2. An atomic claim (`UPDATE ... WHERE status IN ('scheduled','retry_wait')`): only one caller wins.
+3. The worker checks again that the variant is still approved; if not, the slot is cancelled.
+4. The attempt is written as `started`, then `request_sent` right before the network call.
+5. Success is recorded in one transaction, and a partial unique index allows one success per slot.
+6. Mock adapters also refuse a second row for the same idempotency key.
+
+Errors: `429` and `5xx` move the slot to `retry_wait` (5 s, 15 s, 45 s, 2 min, 5 min, or the
+platform's `retry_after` if longer); other `4xx` fail it. A timeout after sending marks it `uncertain`.
+
 ## Current API
 
 | Endpoint | Status |
@@ -205,17 +243,24 @@ curl -s -X POST localhost:4000/api/variants/$VARIANT_ID/schedule -H 'content-typ
 | `PATCH /api/variants/:id` | Implemented — edit `{ "body" }`; re-validates and resets to `draft` |
 | `POST /api/variants/:id/approve`, `/reject` | Implemented — review a draft |
 | `POST /api/variants/:id/schedule` | Implemented — `{ "scheduledAt", "adapter?" }`; only approved variants |
-| Publishing, calendar, history | Not implemented yet |
+| `GET /api/slots/:id` | Implemented — one slot with all its publish attempts |
+| `GET /api/history` | Implemented — publish attempts (`?slotId=&variantId=&status=&limit=`) |
+| `GET /preview/:adapter/:id` | Implemented — HTML preview of a mock post (no auth) |
+| Calendar, cancel, resolve `uncertain` | Not implemented yet |
 
 ## Known limitations
 
-- Scheduled slots are stored but not published yet: adapters, the worker and the dashboard pages
-  come in later phases.
+- Slots are not yet published at their time: the BullMQ wake-up and the reconciler come in the
+  next phase. Use `publish:now` until then. The dashboard pages also come later.
 - Variants are generated from templates only; the optional Groq engine is not wired yet.
 - Auth middleware and Clerk are not wired; `AUTH_MODE=dev` is the only working path.
 - Real adapters need your own Telegram bot or Discord webhook. Without them, use mock adapters.
-- Real Telegram/Discord publishing is **at-most-once** in the ambiguity window: an unrecorded
-  send becomes `uncertain` for human resolution rather than risking a duplicate.
+- Real Telegram/Discord publishing is **at-most-once** in the ambiguity window. Neither platform
+  can tell us whether a message already went out, so if the worker stops or times out after sending
+  and before recording the result, the slot becomes `uncertain` and is never retried
+  automatically. It needs a person to confirm or retry it (the resolve endpoint comes next phase).
+  This means zero duplicates, but in that rare case no recorded success until someone resolves it.
+  Mock adapters look up the idempotency key and recover to exactly one post on their own.
 - Image generation, analytics and real X/LinkedIn/Instagram publishing are explicit non-goals.
 
 ## Documentation
