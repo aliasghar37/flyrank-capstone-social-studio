@@ -12,6 +12,7 @@ import type { SlotRecord, SlotsRepository } from '../repositories/slots.js';
 import type { VariantRecord, VariantsRepository } from '../repositories/variants.js';
 import { LiveVariantExistsError } from '../repositories/variants.js';
 import { constraintViolation } from './constraint-error.js';
+import { noWake, type WakeSlot } from './wake.js';
 
 export function createReviewService(deps: {
   posts: PostsRepository;
@@ -23,9 +24,12 @@ export function createReviewService(deps: {
   adapterEnv?: Record<string, string | undefined>;
   /** FORCE_ADAPTER: every publish goes through this adapter, so only it must be configured. */
   forceAdapter?: string;
+  /** Adds the delayed wake-up job for a new slot. */
+  wake?: WakeSlot;
   now?: () => Date;
 }) {
   const now = deps.now ?? (() => new Date());
+  const wake = deps.wake ?? noWake;
   const knownAdapters = new Set(Object.values(deps.adapters));
 
   async function loadVariant(ownerId: string, id: string): Promise<VariantRecord> {
@@ -170,6 +174,11 @@ export function createReviewService(deps: {
       });
       switch (outcome.kind) {
         case 'ok':
+          await wake({
+            id: outcome.slot.id,
+            attemptCount: outcome.slot.attemptCount,
+            runAt: outcome.slot.scheduledAt,
+          });
           return outcome.slot;
         case 'not_approved':
           throw notApproved(outcome.status);

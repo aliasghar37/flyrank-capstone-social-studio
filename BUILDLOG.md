@@ -63,3 +63,15 @@ cause was that Postgres was not running, not a code bug. After starting it, all 
 platform, which the assignment allows. I also had to decide what happens when the worker stops
 right after sending to Discord, before the result is saved. Discord cannot tell us if the message
 went out. I chose to mark the slot `uncertain` and resolve it by hand, so it never posts twice.
+
+## Phase 5 – Scheduling, history and hardening
+
+**AI helped:** in writing the reconciler (cancel unapproved, lease recovery, lookup for mock adapters, re-enqueue due slots), the BullMQ wake-up job on schedule, the calendar, cancel and resolve endpoints, the crash demo that kills real worker processes, the calendar and history pages, the secrets scan test, and the tests for every crash point. It also found a gap in the spec's job id `{slotId}_{attemptCount}`: a retry job that fires a few milliseconds before `next_attempt_at` would find nothing to claim and use up its id, leaving the slot stuck. The worker now checks the slot first and moves an early job back to delayed.
+
+**AI was wrong:**
+- The Phase 4 tests left slots behind in the local database, including five `discord` slots in `retry_wait`. They were harmless while nothing retried them, but the new reconciler would have retried them against the real webhook. The test files now cancel their own pending slots, and the leftovers were cancelled.
+
+**What I did:**
+I tested the whole flow in the browser: added a post, generated variants, approved four of them and scheduled them. All four were published once: one real Discord message and three mock previews.
+- BotFather still refused to create a bot, so I decided to use a mock Telegram adapter and keep Discord as the only real platform.
+- I noticed that regenerating drafts returns the same text, because the templates are fixed. I left this as a later improvement (an optional AI model).

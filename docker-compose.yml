@@ -52,6 +52,8 @@ services:
       LLM_MODEL: ${LLM_MODEL:-llama-3.3-70b-versatile}
     ports:
       - '${API_HOST_PORT:-4000}:4000'
+    volumes:
+      - ./config:/app/config:ro
     depends_on:
       postgres:
         condition: service_healthy

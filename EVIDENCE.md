@@ -1,7 +1,7 @@
 # Evidence
 
 Proofs for the Requirements list (assignment section 5) and the phase gates.
-Everything below was captured on 2026-12-08 from a local run.
+Phases 2-4 were captured on 2026-12-08, Phase 5 on 2026-12-13 and Probe 4 on 2026-12-22, from local runs.
 
 Setup used:
 
@@ -10,11 +10,11 @@ docker compose up -d postgres            # Postgres on host port 5433
 TEST_DATABASE_URL=postgresql://studio:studio@localhost:5433/studio npx vitest run --reporter=verbose
 ```
 
-Full suite result (after Phase 4):
+Full suite result (after Phase 5):
 
 ```
- Test Files  9 passed (9)
-      Tests  100 passed (100)
+ Test Files  11 passed (11)
+      Tests  114 passed (114)
 ```
 
 The curl transcripts were run against the API started locally on port 4010
@@ -27,11 +27,11 @@ nothing else is edited.
 | Constraint profiles enforced by code | Done, proof below |
 | Review workflow | Done, proof below |
 | Adapter layer | Done, proof below |
-| Idempotent publish | Done for repeated and concurrent calls, proof below. Crash and restart proof comes with Phase 5 |
-| Durable scheduling | Not yet (Phase 5) |
-| Publish history | Recorded and readable through the API (below). Dashboard page comes in Phase 5 |
-| Secrets clean | To be checked before submission |
-| README | To be finished in Phase 5 |
+| Idempotent publish | Done, proof below (repeated, concurrent, and across a worker crash) |
+| Durable scheduling | Done, proof below |
+| Publish history | Done, proof below (API and dashboard page) |
+| Secrets clean | Done, proof below |
+| README | Done: what it does, architecture diagram, one run command, seed step, crash demo, limitations |
 
 ---
 
@@ -260,6 +260,16 @@ HTTP 200 text/html; charset=utf-8
 (card text) Swap test: this variant was scheduled to Discord but forced through mock_x. https://example.com/blog/phase4-1796751271 #backend
 ```
 
+The same swap by editing the config file, run in Docker on 2026-12-22. Telegram variants went to
+`mock_telegram` before the edit and to `mock_x` after it, with no rebuild:
+
+```
+$ sed -i 's/"telegram": "mock_telegram"/"telegram": "mock_x"/' config/platforms.json
+$ docker compose restart api
+(approve and schedule a new telegram variant)
+slot: adapterKey mock_x, status published, 1 attempt
+```
+
 An unconfigured real adapter is refused, never quietly replaced by a mock:
 
 ```
@@ -333,7 +343,10 @@ $ curl /api/slots/ba4a8d8b-c1c8-470f-8e5b-abdd5a909d2b
 
 The message appeared once in the channel. The variant is now `published`.
 
-<!-- Add a screenshot of the Discord channel here showing the single message. -->
+The channel, with one "Phase 4 check" message (8 December). The 22 December message is the Probe 4
+post, described under "Durable scheduling":
+
+![Discord channel showing each published message once](docs/evidence/discord-channel.png)
 
 Publish history (`GET /api/history?limit=3`), newest first:
 
@@ -347,10 +360,176 @@ The third row comes from the test suite, which uses port 4000 in its preview lin
 
 ---
 
-## Still to prove
+## Durable scheduling
 
-- **Idempotent publish under a crash**: worker killed mid-publish and restarted, still one post (Phase 5 crash demo).
-- **Durable scheduling**: slots publish at their time; worker killed mid-batch and restarted with zero duplicates (Phase 5).
-- **Publish history page** in the dashboard (Phase 5). The API part is above.
-- **Real adapter `uncertain` -> resolve -> one success** sequence (Phase 5, needs the resolve endpoint).
-- **Secrets clean**: `git grep` for tokens and a check of `.env.example` (before submission).
+The slots table is the job store; a BullMQ delayed job (id `{slotId}_{attemptCount}`) only wakes
+the worker. The reconciler rebuilds missing jobs and recovers slots whose worker died.
+
+Tests (the worker is "killed" by a hook that stops the processor at the crash point and leaves
+its state behind; the lease is then aged past `PUBLISH_LEASE_SECONDS`):
+
+```
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > enqueues a delayed wake-up job when a slot is scheduled
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > crash after claim: lease recovery retries, exactly one post
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > crash after the write-ahead mark (mock): lookup finds nothing, retries, one post
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > crash after send (mock): lookup finds the post, records it, no second post
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > crash after send (Discord): uncertain, never re-sent, a person resolves it
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > resolving an uncertain slot as retry publishes it again and wakes the worker
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > Redis flushed: the reconciler re-enqueues from the slots table
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > cancels a scheduled slot whose variant stopped being approved
+```
+
+### Crash demo: real worker processes, real Redis, `SIGKILL`
+
+`pnpm demo:crash` (API on port 4000, Postgres and Redis in Docker). Each run schedules one post
+3 s out through the API, starts a worker with `CRASH_AT=<point>` that kills itself with `SIGKILL`,
+then starts a normal worker:
+
+```
+$ pnpm demo:crash
+=== after_claim (mock_x) ===
+  slot 22b947c4-e63c-46b1-9b9d-24bb1f2613a3 scheduled 3 s out
+  worker killed (SIGKILL). Slot is 'publishing':
+    attempt 1  started          mock_x                        
+  restarting worker (lease 5 s, reconciler every 2 s)...
+  final slot status: 'published'
+    attempt 1  failed_retryable mock_x        LEASE_EXPIRED   
+    attempt 2  succeeded        mock_x                        http://localhost:4000/preview/mock_x/1195ea66-d28c-4abb-917c-42e7f8c23b24
+  RESULT: exactly one successful post
+
+=== after_mark (mock_x) ===
+  slot 1a856ea0-276f-4574-989e-38c39a02f80a scheduled 3 s out
+  worker killed (SIGKILL). Slot is 'publishing':
+    attempt 1  request_sent     mock_x                        
+  restarting worker (lease 5 s, reconciler every 2 s)...
+  final slot status: 'published'
+    attempt 1  failed_retryable mock_x        LEASE_EXPIRED   
+    attempt 2  succeeded        mock_x                        http://localhost:4000/preview/mock_x/27992653-769d-4ec8-957c-b6236c03c2a7
+  RESULT: exactly one successful post
+
+=== after_send (mock_x) ===
+  slot 780cb6df-9419-4c91-afd1-93b55e4deb32 scheduled 3 s out
+  worker killed (SIGKILL). Slot is 'publishing':
+    attempt 1  request_sent     mock_x                        
+  restarting worker (lease 5 s, reconciler every 2 s)...
+  final slot status: 'published'
+    attempt 1  succeeded        mock_x                        http://localhost:4000/preview/mock_x/f8077a5f-3c41-4e71-bec9-63d56a0df3a3
+  RESULT: exactly one successful post
+
+All crash points recovered without a duplicate.
+```
+
+Checked in the database afterwards, one mock post and one success per slot:
+
+```
+               slot_id                |  status   | mock_posts | successes
+--------------------------------------+-----------+------------+-----------
+ 780cb6df-9419-4c91-afd1-93b55e4deb32 | published |          1 |         1
+ 1a856ea0-276f-4574-989e-38c39a02f80a | published |          1 |         1
+ 22b947c4-e63c-46b1-9b9d-24bb1f2613a3 | published |          1 |         1
+```
+
+### Publishes on time from the delayed job
+
+Worker started with `RECONCILE_INTERVAL_SECONDS=600`, so only the job added by the API could
+trigger the publish. Scheduled 10 s out:
+
+```
+scheduledAt 2026-12-13T13:39:25.000Z
+{
+  "status": "published",
+  "publishedAt": "2026-12-13T13:39:25.111Z",
+  "url": "http://localhost:4000/preview/mock_x/9ad42967-bdf2-4822-a873-492ebfb13a7e",
+  "attempts": [ { "attemptNo": 1, "status": "succeeded", "startedAt": "2026-12-13T13:39:25.102Z" } ]
+}
+worker log: {"jobId":"f0d16eb1-7187-4df0-abdc-f777d3db52a0_0","outcome":"published","msg":"publish job completed"}
+```
+
+### Redis wiped before the slot was due
+
+Scheduled 8 s out, then `FLUSHALL` with no worker running. The worker started afterwards, its
+reconciler found the slot in Postgres and enqueued it again:
+
+```
+delayed jobs before flush: 1
+OK
+delayed jobs after flush:  0
+{"status":"published","attempts":["succeeded"]}
+```
+
+### Probe 4: the scheduler publishes to Discord by itself
+
+Captured on 2026-12-22. A Discord variant was approved in the dashboard and scheduled about two
+minutes ahead. The running worker published it at the scheduled time, with no manual publish call:
+
+```
+$ curl /api/slots/c4125f9f-ed07-48d5-bd3f-ae642d489bac
+{
+  "slot": {
+    "adapterKey": "discord",
+    "createdAt": "2026-12-22T18:10:12.362Z",
+    "scheduledAt": "2026-12-22T18:12:00.000Z",
+    "publishedAt": "2026-12-22T18:12:01.505Z",
+    "status": "published",
+    "attemptCount": 1,
+    "externalUrl": "https://discord.com/channels/1579911622321766492/1579911623139663964/1584996948640014446", …
+  },
+  "attempts": [
+    { "attemptNo": 1, "adapterKey": "discord", "status": "succeeded",
+      "startedAt": "2026-12-22T18:12:00.114Z", "finishedAt": "2026-12-22T18:12:01.505Z", … }
+  ]
+}
+```
+
+The post page after publishing (the variant badges still say `approved` because the page had not
+refreshed them; this display bug was fixed afterwards):
+
+![Post page with the Telegram and Discord variants posted](docs/evidence/post-page-discord-telegram.png)
+
+![Post page with all four variants posted](docs/evidence/post-page-all-platforms.png)
+
+The history page links to the live message (times are UTC+5):
+
+![Publish history with the Discord post and its live message link](docs/evidence/publish-history.png)
+
+The message appears once in the channel at 11:12 PM; see `docs/evidence/discord-channel.png`.
+
+## Publish history
+
+Every attempt is a row in `publish_attempts`, with its status, adapter, worker, error and link.
+
+- API: `GET /api/history` (filters `slotId`, `variantId`, `status`) and `GET /api/slots/:id`
+  (transcripts above).
+- Dashboard: `/history` shows every attempt with a link to the live message or the mock preview,
+  refreshed every 5 s. `/calendar` shows slots by day with cancel and resolve buttons.
+
+```
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > lists slots on the calendar with their platform and post
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > cancels a scheduled slot once; a second cancel or a published slot is 409
+ ✓ tests/scheduler.test.ts > durable scheduler and reconciler > refuses to resolve a slot that is not uncertain
+```
+
+## Secrets clean
+
+`.env` is git-ignored and `.env.example` ships placeholders only. A test scans every file git
+would commit for token patterns (Discord webhook, Telegram token, Groq key, Clerk secret, private
+keys) and for the actual secret values in the local `.env`:
+
+```
+ ✓ tests/secrets.test.ts > secrets stay out of the repository > ignores .env and ships .env.example
+ ✓ tests/secrets.test.ts > secrets stay out of the repository > no committable file matches a token pattern
+ ✓ tests/secrets.test.ts > secrets stay out of the repository > no committable file contains a secret value from the local .env
+```
+
+Tokens are also stripped from stored error messages, and the logger redacts them
+(`never stores the webhook URL in history`, above).
+
+## Clean run
+
+On 2026-12-22 the project was built from a copy holding only the files git would commit, with
+`.env` copied from `.env.example` (host ports changed, because the defaults were in use):
+
+- `docker compose build` and `docker compose up`: all five services started.
+- `docker compose exec api pnpm db:seed`: `Seed applied: dev_user demo post and variants.`
+- Generation gave a valid variant for all four platforms, a bad X variant returned 422, and scheduling a draft returned 409.
+- `docker compose exec api pnpm demo:crash`: all three crash points ended with exactly one successful post.

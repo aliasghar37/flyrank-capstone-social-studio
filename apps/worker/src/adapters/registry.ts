@@ -40,6 +40,7 @@ export function createPublisherRegistry(deps: RegistryDeps) {
         deps.fetchImpl,
       ),
     discord: () => new DiscordPublisher(deps.env.DISCORD_WEBHOOK_URL!, deps.fetchImpl),
+    mock_telegram: () => new MockPublisher('mock_telegram', deps.db, deps.publicApiUrl),
     mock_x: () => new MockPublisher('mock_x', deps.db, deps.publicApiUrl),
     mock_linkedin: () => new MockPublisher('mock_linkedin', deps.db, deps.publicApiUrl),
   };

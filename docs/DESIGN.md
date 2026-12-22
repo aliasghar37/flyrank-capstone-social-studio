@@ -76,7 +76,7 @@ review.
 |---|---|---|---|---|---|---|
 | x | mock | 280 | 40 | 0–2 | ≤2 | punchy, direct, one idea |
 | linkedin | mock | 1500 | 300 | 1–5 at end | 0 | professional, insight-led |
-| telegram | real | 1200 | 100 | 0–3 | ≤5 | friendly, conversational, plain text |
+| telegram | mock | 1200 | 100 | 0–3 | ≤5 | friendly, conversational, plain text |
 | discord | real | 1200 | 80 | 0–2 | ≤5 | casual, community-style, markdown allowed |
 
 Rule ids: `max_length`, `min_length`, `hashtag_count`, `hashtag_position`, `emoji_limit`,
@@ -87,15 +87,15 @@ Rule ids: `max_length`, `min_length`, `hashtag_count`, `hashtag_position`, `emoj
 
 ```ts
 interface SocialPublisher {
-  readonly key: string;                       // telegram | discord | mock_x | mock_linkedin
+  readonly key: string;                       // discord | mock_telegram | mock_x | mock_linkedin | telegram
   readonly supportsIdempotentLookup: boolean;
   publish(req: PublishRequest): Promise<PublishResult>;
   findByIdempotencyKey?(key: string): Promise<PublishResult | null>;
 }
 ```
 
-Adapters: `TelegramPublisher`, `DiscordPublisher` (real); `MockXPublisher`,
-`MockLinkedInPublisher` (mock). `config/platforms.json` maps platform → adapter, so a swap is
+Adapters: `DiscordPublisher` (real); `MockPublisher` for `mock_telegram`, `mock_x` and
+`mock_linkedin`. A real `TelegramPublisher` exists but is not mapped by default. `config/platforms.json` maps platform → adapter, so a swap is
 a configuration change, not a code change.
 
 ## Reliability

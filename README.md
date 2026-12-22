@@ -3,10 +3,6 @@
 Turn one blog post into a reviewed, scheduled multi-platform campaign. A person approves each
 platform-specific variant, and a durable scheduler publishes it **one time, never twice**.
 
-> **Status:** work in progress. Ingestion, variant generation, constraint validation, the review
-> workflow, the publisher adapters and idempotent publish are implemented. The timed scheduler
-> (BullMQ wake-up and reconciler) comes next; until then a slot is published with `publish:now`.
-
 ## Why this exists
 
 A marketing team publishes a blog post and must rewrite it for every platform, remember when
@@ -28,7 +24,7 @@ flowchart LR
     D --> E["Human review<br/>draft / approved / rejected"]
     E --> F["Durable scheduler<br/>PostgreSQL job store"]
     F --> G["SocialPublisher interface"]
-    G --> H["Telegram<br/>real"]
+    G --> H["Mock Telegram"]
     G --> I["Discord<br/>real"]
     G --> J["Mock X"]
     G --> K["Mock LinkedIn"]
@@ -92,11 +88,11 @@ docker compose exec api pnpm db:seed
 
 Open:
 
-- Dashboard: <http://localhost:3000>
+- Dashboard: <http://localhost:3000>: add a post, then review and schedule its variants on the post page (calendar at `/calendar`, publish history at `/history`)
 - API health: <http://localhost:4000/health>
 - Platform profiles: <http://localhost:4000/api/platforms>
 
-The defaults (`AUTH_MODE=dev`, `LLM_PROVIDER=template`) need no API keys. Real Telegram/Discord publishing needs your own bot or webhook values in `.env`.
+The defaults (`AUTH_MODE=dev`, `LLM_PROVIDER=template`) need no API keys. Telegram, X and LinkedIn use mock adapters. Real Discord publishing needs your own webhook URL in `.env`.
 
 ## Local development (without rebuilding containers)
 
@@ -127,7 +123,7 @@ pnpm dev
 | `pnpm test` | Vitest (set `TEST_DATABASE_URL` to include the database tests) |
 | `pnpm db:migrate` | Apply PostgreSQL migrations |
 | `pnpm db:seed` | Seed the demo post and variants |
-| `pnpm demo:crash` | Crash-recovery demo (not implemented yet) |
+| `pnpm demo:crash` | Kill a worker mid-publish at each crash point, restart it, show one post |
 
 ## Ingesting a post
 
@@ -197,16 +193,64 @@ maps an adapter key to a class; nothing else imports a platform adapter (a test 
 
 | Adapter key | Kind | Needs |
 |---|---|---|
-| `discord` | Real: channel webhook | `DISCORD_WEBHOOK_URL` |
-| `telegram` | Real: Bot API `sendMessage` | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
-| `mock_x`, `mock_linkedin` | Mock: stored in `mock_posts`, shown at `/preview/:adapter/:id` | nothing |
+| `discord` | Real: channel webhook (the one real target) | `DISCORD_WEBHOOK_URL` |
+| `mock_telegram`, `mock_x`, `mock_linkedin` | Mock: stored in `mock_posts`, shown as a platform-style "posted" page at `/preview/:adapter/:id` | nothing |
+| `telegram` | Real Bot API adapter, kept but not mapped in `config/platforms.json` | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
 
-Swapping an adapter is configuration only: edit `config/platforms.json` (applies to new slots), pass
+Telegram is published through `mock_telegram` by default. To use a real bot, set the two variables
+and change `"telegram": "mock_telegram"` to `"telegram": "telegram"` in `config/platforms.json`.
+
+Swapping an adapter is configuration only: edit `config/platforms.json` and run
+`docker compose restart api` (no rebuild; applies to new slots), pass
 `"adapter"` when scheduling, or set `FORCE_ADAPTER=mock_x` (applies to every unpublished slot at
-publish time). Scheduling to a real adapter without its variables returns
+publish time; run `docker compose up -d worker` after changing it in `.env`). Scheduling to a real adapter without its variables returns
 `422 ADAPTER_NOT_CONFIGURED`; there is no silent fallback to a mock.
 
-Publish a scheduled slot now (the number runs that many calls at once, to show it posts once):
+## Scheduling
+
+PostgreSQL is the job store: a slot row is the scheduled work. Redis only wakes the worker on time.
+
+1. Scheduling a slot also adds a BullMQ delayed job, id `{slotId}_{attemptCount}`, due at
+   `scheduledAt`. A second add with the same id is ignored.
+2. The worker claims the slot (the same claim as above) and publishes it. A retryable failure
+   adds the next job, due at the backoff time.
+3. The **reconciler** runs when the worker starts and every `RECONCILE_INTERVAL_SECONDS` (30 s):
+   - cancels slots whose variant is no longer approved;
+   - recovers slots whose worker died (`publishing` and older than `PUBLISH_LEASE_SECONDS`):
+     - nothing sent yet: back to `retry_wait`;
+     - request already sent, mock adapter: looks up the idempotency key and records the post if
+       it exists, otherwise retries;
+     - request already sent, real adapter: marks the slot `uncertain` (never retried by itself);
+   - adds jobs for every slot due soon or overdue, so a flushed or lost Redis loses nothing.
+4. `SIGTERM` stops the worker taking jobs and lets the current ones finish.
+
+Calendar and slot actions:
+
+```bash
+curl -s 'localhost:4000/api/slots?from=2026-12-01T00:00:00Z&status=scheduled'
+curl -s -X DELETE localhost:4000/api/slots/$SLOT_ID          # only scheduled or retry_wait
+# After checking the platform by hand, settle an uncertain slot:
+curl -s localhost:4000/api/slots/$SLOT_ID/resolve -H 'content-type: application/json' \
+  -d '{"outcome":"published","externalUrl":"https://discord.com/channels/..."}'   # or {"outcome":"retry"}
+```
+
+### Crash demo
+
+```bash
+docker compose stop worker      # the demo starts its own workers
+pnpm demo:crash                 # or: docker compose exec api pnpm demo:crash
+```
+
+For each crash point (`after_claim`, `after_mark`, `after_send`) the demo schedules a post 3 s
+out, starts a worker that kills itself with `SIGKILL` at that point, prints the slot, restarts a
+normal worker (lease 5 s) and prints the final history: exactly one successful post. Add
+`-- --adapter discord` to use the real target (then `after_mark` and `after_send` end as
+`uncertain`, by design). The demo refuses to run if other slots are due, because the crashing
+worker would take them instead. On the host, set `DATABASE_URL` and `REDIS_URL` to `localhost`.
+
+### Publish one slot right away
+
+The number runs that many calls at once, to show it posts once:
 
 ```bash
 pnpm --filter @studio/worker publish:now $SLOT_ID 5
@@ -246,19 +290,23 @@ platform's `retry_after` if longer); other `4xx` fail it. A timeout after sendin
 | `GET /api/slots/:id` | Implemented — one slot with all its publish attempts |
 | `GET /api/history` | Implemented — publish attempts (`?slotId=&variantId=&status=&limit=`) |
 | `GET /preview/:adapter/:id` | Implemented — HTML preview of a mock post (no auth) |
-| Calendar, cancel, resolve `uncertain` | Not implemented yet |
+| `GET /api/slots` | Implemented — calendar (`?from=&to=&status=&limit=`) with platform and post title |
+| `DELETE /api/slots/:id` | Implemented — cancel a `scheduled` or `retry_wait` slot; `409` otherwise |
+| `POST /api/slots/:id/resolve` | Implemented — settle an `uncertain` slot: `{ "outcome": "published", "externalUrl?" }` or `{ "outcome": "retry" }` |
 
 ## Known limitations
 
-- Slots are not yet published at their time: the BullMQ wake-up and the reconciler come in the
-  next phase. Use `publish:now` until then. The dashboard pages also come later.
+- The dashboard covers the whole flow (add a post, generate, write, edit, approve, reject,
+  schedule, cancel, resolve) but has no automated UI tests; the API tests cover the behaviour.
+- Delayed jobs fire within about a second of `scheduledAt`. If Redis is down when a slot is
+  scheduled, the slot still exists and the reconciler picks it up within 30 s.
 - Variants are generated from templates only; the optional Groq engine is not wired yet.
 - Auth middleware and Clerk are not wired; `AUTH_MODE=dev` is the only working path.
-- Real adapters need your own Telegram bot or Discord webhook. Without them, use mock adapters.
-- Real Telegram/Discord publishing is **at-most-once** in the ambiguity window. Neither platform
-  can tell us whether a message already went out, so if the worker stops or times out after sending
+- Discord is the only real target in use, and needs your own webhook. Telegram, X and LinkedIn are mocks.
+- Real Discord publishing is **at-most-once** in the ambiguity window. Discord
+  cannot tell us whether a message already went out, so if the worker stops or times out after sending
   and before recording the result, the slot becomes `uncertain` and is never retried
-  automatically. It needs a person to confirm or retry it (the resolve endpoint comes next phase).
+  automatically. A person confirms or retries it (`POST /api/slots/:id/resolve`, or the calendar page).
   This means zero duplicates, but in that rare case no recorded success until someone resolves it.
   Mock adapters look up the idempotency key and recover to exactly one post on their own.
 - Image generation, analytics and real X/LinkedIn/Instagram publishing are explicit non-goals.
@@ -269,4 +317,6 @@ platform's `retry_after` if longer); other `4xx` fail it. A timeout after sendin
 - [`docs/architecture.md`](docs/architecture.md) — diagrams, state machines, idempotency.
 - [`db/README.md`](db/README.md) — schema, database-enforced guarantees, error mapping.
 - [`EVIDENCE.md`](EVIDENCE.md) — requirement proofs.
+- Secrets: `.env` is git-ignored and `tests/secrets.test.ts` scans every committable file for
+  tokens and for the values in your local `.env`.
 - [`BUILDLOG.md`](BUILDLOG.md) — AI-usage log.

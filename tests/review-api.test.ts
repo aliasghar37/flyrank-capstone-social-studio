@@ -4,6 +4,7 @@ import type { Express } from 'express';
 import type { Pool } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cancelPendingSlots } from './cleanup.js';
 
 // Needs a migrated database: TEST_DATABASE_URL=postgresql://... pnpm test
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -59,6 +60,7 @@ describe.skipIf(!databaseUrl)('review workflow API', () => {
   });
 
   afterAll(async () => {
+    if (pool) await cancelPendingSlots(pool, `Review ${unique}`);
     await pool?.end();
   });
 

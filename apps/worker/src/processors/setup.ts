@@ -14,13 +14,16 @@ function crashHook(point: CrashPoint): void {
   }
 }
 
+export const publishing = createPublishingRepository(pool);
+export const resolvePublisher = createPublisherRegistry({
+  db: pool,
+  env: process.env,
+  publicApiUrl: env.PUBLIC_API_URL,
+});
+
 export const processor = createPublishProcessor({
-  repo: createPublishingRepository(pool),
-  resolvePublisher: createPublisherRegistry({
-    db: pool,
-    env: process.env,
-    publicApiUrl: env.PUBLIC_API_URL,
-  }),
+  repo: publishing,
+  resolvePublisher,
   logger,
   workerId,
   maxAttempts: env.MAX_PUBLISH_ATTEMPTS,

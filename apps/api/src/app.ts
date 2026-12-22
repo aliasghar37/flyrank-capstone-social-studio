@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { env } from './config/env.js';
 import { pool } from './db/pool.js';
+import { wakeSlot } from './db/publish-queue.js';
 import { logger } from './lib/logger.js';
 import { requireOwner } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
@@ -18,12 +19,14 @@ import { platformsRouter } from './routes/platforms.js';
 import { createPostsRouter } from './routes/posts.js';
 import { createPreviewRouter } from './routes/preview.js';
 import { createReviewRouter } from './routes/review.js';
+import { createSlotsRouter } from './routes/slots.js';
 import { createVariantsRouter } from './routes/variants.js';
 import { createGenerationService } from './services/generation-service.js';
 import { createHistoryService } from './services/history-service.js';
 import { createIngestService } from './services/ingest-service.js';
 import { loadPlatformConfig } from './services/platform-config.js';
 import { createReviewService } from './services/review-service.js';
+import { createSlotsService } from './services/slots-service.js';
 
 export const app: Express = express();
 
@@ -59,10 +62,16 @@ const review = createReviewService({
     DISCORD_WEBHOOK_URL: env.DISCORD_WEBHOOK_URL,
   },
   forceAdapter: env.FORCE_ADAPTER,
+  wake: wakeSlot,
 });
 app.use('/api', requireOwner, createVariantsRouter({ generation }));
 app.use('/api', requireOwner, createReviewRouter({ review }));
 app.use('/api', requireOwner, createHistoryRouter({ history }));
+app.use(
+  '/api',
+  requireOwner,
+  createSlotsRouter({ slots: createSlotsService({ slots, wake: wakeSlot }) }),
+);
 app.use(createPreviewRouter({ history }));
 
 app.use(notFoundHandler);

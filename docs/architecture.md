@@ -16,10 +16,10 @@ flowchart TD
     F -- "rejected" --> X["Rejected<br/>(edit returns to draft)"]
     G --> H["Worker + reconciler<br/>atomic claim, lease, fencing"]
     H --> I["SocialPublisher interface"]
-    I --> J["TelegramPublisher<br/>(real)"]
+    I --> J["MockPublisher: mock_telegram<br/>(mock)"]
     I --> K["DiscordPublisher<br/>(real)"]
-    I --> L["MockXPublisher<br/>(mock)"]
-    I --> M["MockLinkedInPublisher<br/>(mock)"]
+    I --> L["MockPublisher: mock_x<br/>(mock)"]
+    I --> M["MockPublisher: mock_linkedin<br/>(mock)"]
     J --> N["Publish history<br/>publish_attempts"]
     K --> N
     L --> N
@@ -191,8 +191,9 @@ Registry (the only place adapter names appear):
 
 ```ts
 const registry: Record<string, () => SocialPublisher> = {
-  telegram: () => new TelegramPublisher(env),
+  telegram: () => new TelegramPublisher(env), // optional, not mapped by default
   discord: () => new DiscordPublisher(env),
+  mock_telegram: () => new MockPublisher('mock_telegram', db),
   mock_x: () => new MockPublisher('mock_x', db),
   mock_linkedin: () => new MockPublisher('mock_linkedin', db),
 };
@@ -251,7 +252,7 @@ flowchart LR
     api --> redis[("redis:7<br/>:6379")]
     worker["worker"] --> pg
     worker --> redis
-    worker --> adapters["Telegram / Discord / mocks"]
+    worker --> adapters["Discord / mocks"]
     api --> adapters
 ```
 

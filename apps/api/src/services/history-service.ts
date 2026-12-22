@@ -1,4 +1,4 @@
-import { isAdapterKey } from '@studio/shared';
+import { isMockAdapterKey } from '@studio/shared';
 import { HttpError } from '../lib/http-error.js';
 import type { AttemptRecord, HistoryRepository, MockPostRecord } from '../repositories/history.js';
 import type { SlotRecord, SlotsRepository } from '../repositories/slots.js';
@@ -23,10 +23,9 @@ export function createHistoryService(deps: { history: HistoryRepository; slots: 
     },
 
     async getMockPost(adapterKey: string, id: string): Promise<MockPostRecord> {
-      const post =
-        adapterKey.startsWith('mock_') && isAdapterKey(adapterKey)
-          ? await deps.history.findMockPost(adapterKey, id)
-          : null;
+      const post = isMockAdapterKey(adapterKey)
+        ? await deps.history.findMockPost(adapterKey, id)
+        : null;
       if (!post) throw new HttpError(404, 'PREVIEW_NOT_FOUND', 'Preview not found');
       return post;
     },

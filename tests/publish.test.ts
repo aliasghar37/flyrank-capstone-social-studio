@@ -4,6 +4,7 @@ import type { Express } from 'express';
 import type { Pool } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cancelPendingSlots } from './cleanup.js';
 import type { PublishResult, SocialPublisher } from '@studio/shared';
 import { PublishError } from '@studio/shared';
 import type { PublishProcessorDeps } from '../apps/worker/src/processors/publish.js';
@@ -123,6 +124,7 @@ describe.skipIf(!databaseUrl)('publish processor', () => {
   });
 
   afterAll(async () => {
+    if (pool) await cancelPendingSlots(pool, `Publish ${unique}`);
     await pool?.end();
   });
 

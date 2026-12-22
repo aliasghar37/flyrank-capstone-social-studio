@@ -1,5 +1,10 @@
 import type { Pool } from 'pg';
-import type { PublishRequest, PublishResult, SocialPublisher } from '@studio/shared';
+import type {
+  MockAdapterKey,
+  PublishRequest,
+  PublishResult,
+  SocialPublisher,
+} from '@studio/shared';
 
 interface MockPostRow {
   id: string;
@@ -14,7 +19,7 @@ export class MockPublisher implements SocialPublisher {
   readonly supportsIdempotentLookup = true;
 
   constructor(
-    readonly key: 'mock_x' | 'mock_linkedin',
+    readonly key: MockAdapterKey,
     private readonly db: Pool,
     private readonly publicApiUrl: string,
   ) {}

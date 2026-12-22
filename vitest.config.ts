@@ -10,5 +10,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    // Test files share one database, and the reconciler acts on every slot in it.
+    fileParallelism: false,
   },
 });

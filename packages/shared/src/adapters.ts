@@ -1,8 +1,21 @@
 // Adapter keys and the environment each real adapter needs.
 // Used by the API (refuse to schedule to an unconfigured adapter) and the worker (registry).
 
-export const ADAPTER_KEYS = ['telegram', 'discord', 'mock_x', 'mock_linkedin'] as const;
+export const ADAPTER_KEYS = [
+  'telegram',
+  'discord',
+  'mock_telegram',
+  'mock_x',
+  'mock_linkedin',
+] as const;
 export type AdapterKey = (typeof ADAPTER_KEYS)[number];
+
+export const MOCK_ADAPTER_KEYS = ['mock_telegram', 'mock_x', 'mock_linkedin'] as const;
+export type MockAdapterKey = (typeof MOCK_ADAPTER_KEYS)[number];
+
+export function isMockAdapterKey(value: string): value is MockAdapterKey {
+  return (MOCK_ADAPTER_KEYS as readonly string[]).includes(value);
+}
 
 export function isAdapterKey(value: string): value is AdapterKey {
   return (ADAPTER_KEYS as readonly string[]).includes(value);
@@ -11,6 +24,7 @@ export function isAdapterKey(value: string): value is AdapterKey {
 const REQUIRED_VARS: Record<AdapterKey, readonly string[]> = {
   telegram: ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID'],
   discord: ['DISCORD_WEBHOOK_URL'],
+  mock_telegram: [],
   mock_x: [],
   mock_linkedin: [],
 };

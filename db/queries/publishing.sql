@@ -106,6 +106,17 @@ JOIN publish_attempts a ON a.slot_id = s.id AND a.status = 'request_sent'
 WHERE s.status = 'publishing' AND s.claimed_at < now() - make_interval(secs => $1)
 LIMIT 100;
 
+-- name: RetryAfterLookupMiss  (mock adapter: request_sent, but lookup found no post, so nothing went out)
+BEGIN;
+UPDATE slots SET status = 'retry_wait', next_attempt_at = now(), claim_token = NULL,
+       last_error = 'worker stopped after marking the request; lookup found no post'
+WHERE id = $1 AND status = 'publishing' AND claim_token = $2;
+UPDATE publish_attempts
+SET status = 'failed_retryable', error_code = 'LEASE_EXPIRED',
+    error_message = 'worker stopped after marking the request; lookup found no post', finished_at = now()
+WHERE id = $3 AND status = 'request_sent';
+COMMIT;
+
 -- name: MarkUncertain
 BEGIN;
 UPDATE slots SET status = 'uncertain', claim_token = NULL,
@@ -120,6 +131,12 @@ UPDATE slots s SET status = 'cancelled', cancel_reason = 'variant_no_longer_appr
 FROM variants v
 WHERE v.id = s.variant_id AND v.status <> 'approved' AND s.status IN ('scheduled', 'retry_wait')
 RETURNING s.id;
+
+
+-- name: CancelSlotByUser  (DELETE /api/slots/:id; 0 rows -> 404 or 409)
+UPDATE slots SET status = 'cancelled', cancel_reason = 'cancelled_by_user'
+WHERE owner_id = $1 AND id = $2 AND status IN ('scheduled', 'retry_wait')
+RETURNING *;
 
 
 -- ---------- Human resolution of 'uncertain' (POST /api/slots/:id/resolve) ----------

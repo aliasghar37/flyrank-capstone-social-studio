@@ -65,6 +65,9 @@ importers:
       '@studio/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      bullmq:
+        specifier: ^6.7.8
+        version: 6.7.8(ioredis@5.11.1)(pg@8.23.1)
       cors:
         specifier: ^2.8.6
         version: 2.8.6
