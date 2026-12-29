@@ -80,7 +80,8 @@ review.
 | discord | real | 1200 | 80 | 0–2 | ≤5 | casual, community-style, markdown allowed |
 
 Rule ids: `max_length`, `min_length`, `hashtag_count`, `hashtag_position`, `emoji_limit`,
-`all_caps`, `banned_phrase`, `link_required`, `markdown_not_allowed`, `empty_or_whitespace`.
+`all_caps`, `banned_phrase`, `link_required`, `markdown_not_allowed`, `empty_or_whitespace`, and
+`number_not_in_source` for AI text.
 `link_required` applies only when the stored post has a canonical URL.
 
 ## Publisher seam
@@ -114,5 +115,5 @@ send becomes `uncertain` for human resolution, never a duplicate.
 `routes → services → repositories → PostgreSQL`; a separate worker consumes BullMQ jobs;
 adapters sit behind the registry. Node.js + Express + TypeScript, PostgreSQL 16,
 Redis/BullMQ, Docker Compose. Template generation and `AUTH_MODE=dev` need no API keys;
-Groq is optional. Full diagrams and state machines:
+Gemini text is optional (`GEMINI_API_KEY` and `LLM_MODEL`). Full diagrams and state machines:
 `docs/architecture.md`.

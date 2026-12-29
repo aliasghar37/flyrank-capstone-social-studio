@@ -31,6 +31,8 @@ export const RULE_IDS = [
   'link_required',
   'markdown_not_allowed',
   'empty_or_whitespace',
+  // Only for AI text, checked in apps/api/src/generation/grounding.ts.
+  'number_not_in_source',
 ] as const;
 
 export type RuleId = (typeof RULE_IDS)[number];

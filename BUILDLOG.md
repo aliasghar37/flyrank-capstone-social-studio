@@ -75,3 +75,17 @@ went out. I chose to mark the slot `uncertain` and resolve it by hand, so it nev
 I tested the whole flow in the browser: added a post, generated variants, approved four of them and scheduled them. All four were published once: one real Discord message and three mock previews.
 - BotFather still refused to create a bot, so I decided to use a mock Telegram adapter and keep Discord as the only real platform.
 - I noticed that regenerating drafts returns the same text, because the templates are fixed. I left this as a later improvement (an optional AI model).
+
+## Optional feature – AI text with Gemini
+
+**AI helped:** in writing the Gemini client, the prompt, the check that every number is in the source post, the template fallback, and the tests.
+
+**AI was wrong:**
+- The first prompt let Gemini write "last year" and "earlier this year" for something the post dates to
+  2025. The prompt now tells it to keep dates as written.
+- When the free limit was reached, regenerating replaced a good AI draft with template text. It now
+  keeps the AI draft.
+- The number check read only digits, so "fifteen minutes" was never checked. It now reads number words too.
+- LinkedIn text came out as one block. Gemini now returns a list of paragraphs, which the code joins.
+
+**What I did:** I chose Gemini 3.5 Flash Lite, and decided that AI must stay fully optional: with no API key, the app works exactly as before.

@@ -27,7 +27,7 @@ export const ATTEMPT_STATUSES = [
 ] as const;
 export type AttemptStatus = (typeof ATTEMPT_STATUSES)[number];
 
-export const GENERATION_ENGINES = ['groq', 'template'] as const;
+export const GENERATION_ENGINES = ['gemini', 'template'] as const;
 export type GenerationEngine = (typeof GENERATION_ENGINES)[number];
 
 export const VARIANT_ORIGINS = ['ai', 'template', 'manual'] as const;

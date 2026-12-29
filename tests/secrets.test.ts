@@ -28,6 +28,7 @@ const PATTERNS: [string, RegExp][] = [
   ['Discord webhook', /discord(?:app)?\.com\/api\/webhooks\/\d{17,20}\/[\w-]{60,}/],
   ['Telegram bot token', /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/],
   ['Groq API key', /\bgsk_[A-Za-z0-9]{40,}\b/],
+  ['Google API key', /\b(?:AIza[\w-]{35}|AQ\.[\w-]{40,})/],
   ['Clerk secret key', /\bsk_(?:test|live)_[A-Za-z0-9]{30,}\b/],
   ['Private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
 ];
@@ -57,7 +58,7 @@ describe('secrets stay out of the repository', () => {
     const secrets = [
       'TELEGRAM_BOT_TOKEN',
       'DISCORD_WEBHOOK_URL',
-      'GROQ_API_KEY',
+      'GEMINI_API_KEY',
       'CLERK_SECRET_KEY',
     ]
       .map((key) => env[key])

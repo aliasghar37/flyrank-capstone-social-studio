@@ -26,6 +26,10 @@ export interface GenerationRunRecord {
   engine: string;
   outcome: 'stored' | 'blocked';
   variantId: string | null;
+  model: string | null;
+  attempts: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
   violations: Violation[];
   latencyMs: number;
   createdAt: Date;
@@ -47,6 +51,11 @@ export interface NewGenerationRun {
   platform: string;
   engine: string;
   latencyMs: number;
+  /** AI runs only. */
+  model?: string;
+  attempts?: number;
+  promptTokens?: number;
+  completionTokens?: number;
 }
 
 const VARIANT_COLUMNS = `id, post_id, owner_id, platform, body, hashtags, status, origin,
@@ -126,6 +135,20 @@ async function insertVariant(client: PoolClient, variant: NewVariant): Promise<V
   }
 }
 
+function runValues(run: NewGenerationRun) {
+  return [
+    run.postId,
+    run.ownerId,
+    run.platform,
+    run.engine,
+    run.latencyMs,
+    run.model ?? null,
+    run.attempts ?? 1,
+    run.promptTokens ?? null,
+    run.completionTokens ?? null,
+  ];
+}
+
 function isUniqueViolation(error: unknown, constraint: string): boolean {
   const pgError = error as { code?: string; constraint?: string };
   return pgError.code === '23505' && pgError.constraint === constraint;
@@ -152,9 +175,10 @@ export function createVariantsRepository(db: Pool) {
       return inTransaction(async (client) => {
         const stored = await insertVariant(client, variant);
         await client.query(
-          `INSERT INTO generation_runs (post_id, owner_id, platform, engine, attempts, outcome, variant_id, latency_ms)
-           VALUES ($1, $2, $3, $4, 1, 'stored', $5, $6)`,
-          [run.postId, run.ownerId, run.platform, run.engine, stored.id, run.latencyMs],
+          `INSERT INTO generation_runs (post_id, owner_id, platform, engine, latency_ms, model, attempts,
+             prompt_tokens, completion_tokens, outcome, variant_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'stored', $10)`,
+          [...runValues(run), stored.id],
         );
         return stored;
       });
@@ -162,16 +186,10 @@ export function createVariantsRepository(db: Pool) {
 
     async logBlocked(run: NewGenerationRun, violations: Violation[]): Promise<void> {
       await db.query(
-        `INSERT INTO generation_runs (post_id, owner_id, platform, engine, attempts, outcome, violations, latency_ms)
-         VALUES ($1, $2, $3, $4, 1, 'blocked', $5, $6)`,
-        [
-          run.postId,
-          run.ownerId,
-          run.platform,
-          run.engine,
-          JSON.stringify(violations),
-          run.latencyMs,
-        ],
+        `INSERT INTO generation_runs (post_id, owner_id, platform, engine, latency_ms, model, attempts,
+           prompt_tokens, completion_tokens, outcome, violations)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'blocked', $10)`,
+        [...runValues(run), JSON.stringify(violations)],
       );
     },
 
@@ -275,11 +293,16 @@ export function createVariantsRepository(db: Pool) {
         engine: string;
         outcome: 'stored' | 'blocked';
         variant_id: string | null;
+        model: string | null;
+        attempts: number;
+        prompt_tokens: number | null;
+        completion_tokens: number | null;
         violations: Violation[];
         latency_ms: number;
         created_at: Date;
       }>(
-        `SELECT id, post_id, platform, engine, outcome, variant_id, violations, latency_ms, created_at
+        `SELECT id, post_id, platform, engine, outcome, variant_id, model, attempts, prompt_tokens,
+                completion_tokens, violations, latency_ms, created_at
          FROM generation_runs
          WHERE owner_id = $1 AND post_id = $2
          ORDER BY created_at DESC, id`,
@@ -292,6 +315,10 @@ export function createVariantsRepository(db: Pool) {
         engine: row.engine,
         outcome: row.outcome,
         variantId: row.variant_id,
+        model: row.model,
+        attempts: row.attempts,
+        promptTokens: row.prompt_tokens,
+        completionTokens: row.completion_tokens,
         violations: row.violations,
         latencyMs: row.latency_ms,
         createdAt: row.created_at,

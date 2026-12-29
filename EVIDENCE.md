@@ -10,15 +10,15 @@ docker compose up -d postgres            # Postgres on host port 5433
 TEST_DATABASE_URL=postgresql://studio:studio@localhost:5433/studio npx vitest run --reporter=verbose
 ```
 
-Full suite result (after Phase 5):
+Full suite result (with the optional AI feature):
 
 ```
- Test Files  11 passed (11)
-      Tests  114 passed (114)
+ Test Files  12 passed (12)
+      Tests  133 passed (133)
 ```
 
 The curl transcripts were run against the API started locally on port 4010
-(`AUTH_MODE=dev`, `LLM_PROVIDER=template`). Long JSON bodies are trimmed with `…`;
+(`AUTH_MODE=dev`, template generation). Long JSON bodies are trimmed with `…`;
 nothing else is edited.
 
 | Requirement | Status |
@@ -512,7 +512,7 @@ Every attempt is a row in `publish_attempts`, with its status, adapter, worker, 
 ## Secrets clean
 
 `.env` is git-ignored and `.env.example` ships placeholders only. A test scans every file git
-would commit for token patterns (Discord webhook, Telegram token, Groq key, Clerk secret, private
+would commit for token patterns (Discord webhook, Telegram token, Google and Groq keys, Clerk secret, private
 keys) and for the actual secret values in the local `.env`:
 
 ```
@@ -523,6 +523,41 @@ keys) and for the actual secret values in the local `.env`:
 
 Tokens are also stripped from stored error messages, and the logger redacts them
 (`never stores the webhook URL in history`, above).
+
+## Optional AI text
+
+AI is used only when `GEMINI_API_KEY` and `LLM_MODEL` are both set. Without a key the app starts with
+`Generation: templates` and every variant has `origin: template`, as before.
+
+Live run on 2026-12-22 with `gemini-3.5-flash-lite` (X variant, first call and `?regenerate=true`):
+
+```
+We lost scheduled posts when Redis restarted, so we moved our job queue to PostgreSQL. A restart now only delays work instead of losing it. https://example.com/blog/postgres-queue-ke1797965493 #PostgreSQL #Database
+
+Worker restarts used to drop scheduled posts when Redis went down. Moving our job store to PostgreSQL ensures we never lose work, turning dropped posts into minor delays. https://example.com/blog/postgres-queue-ke1797965493 #PostgreSQL
+```
+
+Four drafts written by Gemini from one stored post, each marked `ai`, after regenerating (2026-12-23):
+
+![Post page with four AI drafts, one per platform](docs/evidence/ai-generated-variants.png)
+
+The free limit was reached during a later run, and the template took over:
+
+```
+"fallbacks": [{"platform":"linkedin","reason":"Gemini rate limit reached"}]
+```
+
+Tests use a fake AI, so they need no key:
+
+```
+ ✓ tests/ai-generation.test.ts > AI is optional > is off unless both a real key and a model name are set
+ ✓ tests/ai-generation.test.ts > number check > blocks a planted statistic
+ ✓ tests/ai-generation.test.ts > number check > reads numbers written as words
+ ✓ tests/ai-generation.test.ts > AI writer > sends the broken rules back once and accepts the repaired text
+ ✓ tests/ai-generation.test.ts > generation API with AI > uses the template when AI text keeps breaking a rule, and logs the blocked text
+ ✓ tests/ai-generation.test.ts > generation API with AI > keeps the current AI draft when a regenerate cannot reach the AI
+ ✓ tests/ai-generation.test.ts > generation API with AI > uses the template when the AI service is down
+```
 
 ## Clean run
 

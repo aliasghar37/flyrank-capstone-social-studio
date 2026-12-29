@@ -1,22 +1,48 @@
 import { extractHashtags, PROFILES, validateVariant } from '@studio/shared';
-import type { Platform, Violation } from '@studio/shared';
+import type { Platform, ValidationResult, Violation } from '@studio/shared';
+import { writeWithAi } from '../generation/ai-writer.js';
+import { AiUnavailableError, type AiClient } from '../generation/gemini.js';
 import { generateTemplate } from '../generation/template.js';
 import { HttpError } from '../lib/http-error.js';
+import { logger } from '../lib/logger.js';
 import { constraintViolation } from './constraint-error.js';
 import type { PostRecord, PostsRepository } from '../repositories/posts.js';
-import type { VariantRecord, VariantsRepository } from '../repositories/variants.js';
+import type {
+  NewGenerationRun,
+  VariantRecord,
+  VariantsRepository,
+} from '../repositories/variants.js';
 import { LiveVariantExistsError } from '../repositories/variants.js';
 
 export interface GenerationResult {
   variants: VariantRecord[];
   blocked: { platform: Platform; violations: Violation[] }[];
   skipped: { platform: Platform; reason: string }[];
+  /** Platforms where AI was on but the template was used instead. Absent when there are none. */
+  fallbacks?: { platform: Platform; reason: string }[];
+}
+
+interface Draft {
+  body: string;
+  validation: ValidationResult;
+  origin: 'ai' | 'template';
+  run: NewGenerationRun;
+  fallback?: string;
+}
+
+interface Outcome {
+  variant?: VariantRecord;
+  blocked?: GenerationResult['blocked'][number];
+  skipped?: GenerationResult['skipped'][number];
+  fallback?: { platform: Platform; reason: string };
 }
 
 export function createGenerationService(deps: {
   posts: PostsRepository;
   variants: VariantsRepository;
   enabledPlatforms: readonly Platform[];
+  /** Optional. Without it every variant comes from the templates. */
+  ai?: AiClient | null;
 }) {
   async function loadPost(ownerId: string, postId: string): Promise<PostRecord> {
     const post = await deps.posts.findById(ownerId, postId);
@@ -31,6 +57,104 @@ export function createGenerationService(deps: {
       ]);
     }
     return platform as Platform;
+  }
+
+  /** AI text when it is configured and passes every check, otherwise the template. */
+  async function write(
+    ownerId: string,
+    post: PostRecord,
+    platform: Platform,
+    previous?: string,
+  ): Promise<Draft> {
+    const profile = PROFILES[platform];
+    const run = { postId: post.id, ownerId, platform };
+    const started = Date.now();
+    let fallback: string | undefined;
+
+    if (deps.ai) {
+      try {
+        const draft = await writeWithAi(deps.ai, post, profile, previous);
+        const aiRun: NewGenerationRun = {
+          ...run,
+          engine: deps.ai.engine,
+          model: deps.ai.model,
+          attempts: draft.attempts,
+          promptTokens: draft.promptTokens,
+          completionTokens: draft.completionTokens,
+          latencyMs: Date.now() - started,
+        };
+        if (draft.validation.passed) {
+          return { body: draft.body, validation: draft.validation, origin: 'ai', run: aiRun };
+        }
+        await deps.variants.logBlocked(aiRun, draft.validation.violations);
+        const rules = draft.validation.violations.map((v) => v.rule);
+        fallback = `AI text broke: ${[...new Set(rules)].join(', ')}`;
+      } catch (error) {
+        if (!(error instanceof AiUnavailableError)) throw error;
+        logger.warn({ platform, reason: error.message }, 'AI generation failed, using template');
+        fallback = error.message;
+      }
+    }
+
+    const templateStarted = Date.now();
+    const body = generateTemplate(post, profile);
+    return {
+      body,
+      validation: validateVariant(body, profile, { sourceUrl: post.sourceUrl }),
+      origin: 'template',
+      run: { ...run, engine: 'template', latencyMs: Date.now() - templateStarted },
+      fallback,
+    };
+  }
+
+  async function generateOne(
+    ownerId: string,
+    post: PostRecord,
+    platform: Platform,
+    current?: VariantRecord,
+  ): Promise<Outcome> {
+    if (current && current.status !== 'draft') {
+      return { skipped: { platform, reason: `Variant ${current.id} is ${current.status}` } };
+    }
+
+    const draft = await write(ownerId, post, platform, current?.body);
+    // A template must not replace AI text just because the AI was unavailable this time.
+    if (draft.fallback && current?.origin === 'ai') {
+      return { skipped: { platform, reason: `Kept the current AI draft (${draft.fallback})` } };
+    }
+    const fallback = draft.fallback ? { platform, reason: draft.fallback } : undefined;
+
+    if (!draft.validation.passed) {
+      await deps.variants.logBlocked(draft.run, draft.validation.violations);
+      return { blocked: { platform, violations: draft.validation.violations }, fallback };
+    }
+
+    if (current) {
+      await deps.variants.review(ownerId, current.id, {
+        status: 'rejected',
+        reviewer: ownerId,
+        reason: 'Replaced by regeneration',
+      });
+    }
+
+    try {
+      const variant = await deps.variants.storeGenerated(
+        {
+          postId: post.id,
+          ownerId,
+          platform,
+          body: draft.body,
+          hashtags: extractHashtags(draft.body),
+          origin: draft.origin,
+          validationReport: draft.validation,
+        },
+        draft.run,
+      );
+      return { variant, fallback };
+    } catch (error) {
+      if (!(error instanceof LiveVariantExistsError)) throw error;
+      return { skipped: { platform, reason: 'Live variant already exists' } };
+    }
   }
 
   return {
@@ -63,59 +187,23 @@ export function createGenerationService(deps: {
       }
 
       const result: GenerationResult = { variants: [], blocked: [], skipped: [] };
-      for (const platform of targets) {
-        const current = live.find((v) => v.platform === platform);
-        if (current && current.status !== 'draft') {
-          result.skipped.push({ platform, reason: `Variant ${current.id} is ${current.status}` });
-          continue;
-        }
-
-        const started = Date.now();
-        const profile = PROFILES[platform];
-        const body = generateTemplate(post, profile);
-        const validation = validateVariant(body, profile, { sourceUrl: post.sourceUrl });
-        const run = {
-          postId,
-          ownerId,
-          platform,
-          engine: 'template',
-          latencyMs: Date.now() - started,
-        };
-
-        if (!validation.passed) {
-          await deps.variants.logBlocked(run, validation.violations);
-          result.blocked.push({ platform, violations: validation.violations });
-          continue;
-        }
-
-        if (current) {
-          await deps.variants.review(ownerId, current.id, {
-            status: 'rejected',
-            reviewer: ownerId,
-            reason: 'Replaced by regeneration',
-          });
-        }
-
-        try {
-          const variant = await deps.variants.storeGenerated(
-            {
-              postId,
-              ownerId,
-              platform,
-              body,
-              hashtags: extractHashtags(body),
-              origin: 'template',
-              validationReport: validation,
-            },
-            run,
-          );
-          result.variants.push(variant);
-        } catch (error) {
-          if (!(error instanceof LiveVariantExistsError)) throw error;
-          result.skipped.push({ platform, reason: 'Live variant already exists' });
-        }
+      // In parallel, because an AI call takes seconds. Each platform is independent.
+      const outcomes = await Promise.all(
+        targets.map((platform) =>
+          generateOne(
+            ownerId,
+            post,
+            platform,
+            live.find((v) => v.platform === platform),
+          ),
+        ),
+      );
+      for (const outcome of outcomes) {
+        if (outcome.variant) result.variants.push(outcome.variant);
+        if (outcome.blocked) result.blocked.push(outcome.blocked);
+        if (outcome.skipped) result.skipped.push(outcome.skipped);
+        if (outcome.fallback) (result.fallbacks ??= []).push(outcome.fallback);
       }
-
       return result;
     },
 

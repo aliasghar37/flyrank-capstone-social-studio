@@ -9,6 +9,7 @@ export const logger = pino({
       '*.authorization',
       'TELEGRAM_BOT_TOKEN',
       'DISCORD_WEBHOOK_URL',
+      'GEMINI_API_KEY',
     ],
     censor: '[redacted]',
   },

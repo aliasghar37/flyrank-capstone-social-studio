@@ -7,7 +7,7 @@ Detailed diagrams for `docs/DESIGN.md`, written in Mermaid.
 ```mermaid
 flowchart TD
     A["Blog post: URL or Markdown"] --> B["Ingest + store<br/>posts (source of truth)"]
-    B --> C["Variant generator<br/>template or Groq"]
+    B --> C["Variant generator<br/>templates or Gemini"]
     C --> D["Constraint validator<br/>pure code"]
     D -- "violations" --> C
     D -- "passed" --> E["Variants<br/>draft"]

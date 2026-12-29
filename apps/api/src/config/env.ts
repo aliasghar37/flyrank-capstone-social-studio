@@ -22,6 +22,9 @@ const envSchema = z
     TELEGRAM_BOT_TOKEN: z.string().optional(),
     TELEGRAM_CHAT_ID: z.string().optional(),
     DISCORD_WEBHOOK_URL: z.string().optional(),
+    // AI generation is on only when both are set. Without them, templates are used.
+    GEMINI_API_KEY: z.string().trim().optional(),
+    LLM_MODEL: z.string().trim().optional(),
   })
   .refine((value) => !(value.AUTH_MODE === 'dev' && value.NODE_ENV === 'production'), {
     message: 'AUTH_MODE=dev is not allowed when NODE_ENV=production',

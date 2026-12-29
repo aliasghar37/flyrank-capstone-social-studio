@@ -6,6 +6,7 @@ import { pinoHttp } from 'pino-http';
 import { env } from './config/env.js';
 import { pool } from './db/pool.js';
 import { wakeSlot } from './db/publish-queue.js';
+import { createAiClient } from './generation/gemini.js';
 import { logger } from './lib/logger.js';
 import { requireOwner } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
@@ -44,10 +45,13 @@ app.use('/api', requireOwner, createPostsRouter({ ingest: createIngestService(po
 
 const variants = createVariantsRepository(pool);
 const platformConfig = loadPlatformConfig();
+const ai = createAiClient({ apiKey: env.GEMINI_API_KEY, model: env.LLM_MODEL });
+logger.info(ai ? `Generation: ${ai.model}, templates as fallback` : 'Generation: templates');
 const generation = createGenerationService({
   posts,
   variants,
   enabledPlatforms: platformConfig.enabled,
+  ai,
 });
 const slots = createSlotsRepository(pool);
 const history = createHistoryService({ history: createHistoryRepository(pool), slots });

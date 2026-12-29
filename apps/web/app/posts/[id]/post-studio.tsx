@@ -41,8 +41,11 @@ export function PostStudio({ postId }: { postId: string }) {
   const [adapters, setAdapters] = useState<Partial<Record<Platform, string>>>({});
   const [error, setError] = useState<string | null>(null);
   const [blocked, setBlocked] = useState<{ platform: string; violations: Violation[] }[]>([]);
+  const [skipped, setSkipped] = useState<{ platform: string; reason: string }[]>([]);
+  const [fallbacks, setFallbacks] = useState<{ platform: string; reason: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [showSource, setShowSource] = useState(false);
+  const [showOld, setShowOld] = useState(false);
 
   const [manualPlatform, setManualPlatform] = useState<Platform>('x');
   const [manualBody, setManualBody] = useState('');
@@ -69,11 +72,16 @@ export function PostStudio({ postId }: { postId: string }) {
     setBusy(true);
     setError(null);
     try {
-      const res = await api<{ blocked: { platform: string; violations: Violation[] }[] }>(
-        `/api/posts/${postId}/generate${regenerate ? '?regenerate=true' : ''}`,
-        { method: 'POST' },
-      );
+      const res = await api<{
+        blocked: { platform: string; violations: Violation[] }[];
+        skipped: { platform: string; reason: string }[];
+        fallbacks?: { platform: string; reason: string }[];
+      }>(`/api/posts/${postId}/generate${regenerate ? '?regenerate=true' : ''}`, {
+        method: 'POST',
+      });
       setBlocked(res.blocked);
+      setSkipped(res.skipped);
+      setFallbacks(res.fallbacks ?? []);
       await loadVariants();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'LIVE_VARIANTS_EXIST') {
@@ -107,6 +115,16 @@ export function PostStudio({ postId }: { postId: string }) {
   if (!post) return <p className="text-slate-500">Loading…</p>;
 
   const live = variants.filter((v) => v.status !== 'rejected');
+  const old = variants.filter((v) => v.status === 'rejected').reverse();
+  const card = (variant: Variant) => (
+    <VariantCard
+      key={variant.id}
+      variant={variant}
+      defaultAdapter={adapters[variant.platform as Platform] ?? ''}
+      adapterOptions={[...new Set(Object.values(adapters))]}
+      onChange={loadVariants}
+    />
+  );
   const profile = PROFILES[manualPlatform];
 
   return (
@@ -154,6 +172,30 @@ export function PostStudio({ postId }: { postId: string }) {
               paragraphs) from the home page, or write a variant by hand below.
             </p>
           )}
+        {skipped.length > 0 && (
+          <div className="rounded-lg border border-slate-700 p-3 text-sm text-slate-300">
+            <p>Not changed:</p>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {skipped.map((s) => (
+                <li key={s.platform}>
+                  <span className="capitalize">{s.platform}</span>: {s.reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {fallbacks.length > 0 && (
+          <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-sm text-amber-200">
+            <p>AI text was not used here, so the template wrote it instead:</p>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {fallbacks.map((f) => (
+                <li key={f.platform}>
+                  <span className="capitalize">{f.platform}</span>: {f.reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {blocked.map((b) => (
           <div key={b.platform} className="rounded-lg border border-rose-400/30 bg-rose-400/5 p-3">
             <p className="text-sm text-rose-200">
@@ -166,22 +208,23 @@ export function PostStudio({ postId }: { postId: string }) {
 
       <section className="flex flex-col gap-4">
         <h2 className="text-lg font-medium text-white">3. Review and schedule</h2>
-        {variants.length === 0 && (
+        {live.length === 0 && (
           <p className="text-sm text-slate-500">
-            No variants yet. Generate them or write one below.
+            No current variants. Generate them or write one below.
           </p>
         )}
-        <div className="grid gap-4 md:grid-cols-2">
-          {variants.map((variant) => (
-            <VariantCard
-              key={variant.id}
-              variant={variant}
-              defaultAdapter={adapters[variant.platform as Platform] ?? ''}
-              adapterOptions={[...new Set(Object.values(adapters))]}
-              onChange={loadVariants}
-            />
-          ))}
-        </div>
+        <div className="grid gap-4 md:grid-cols-2">{live.map(card)}</div>
+        {old.length > 0 && (
+          <div className="flex flex-col gap-4">
+            <button
+              className="self-start text-sm text-slate-400 hover:text-white"
+              onClick={() => setShowOld(!showOld)}
+            >
+              {showOld ? 'Hide' : 'Show'} replaced and rejected variants ({old.length})
+            </button>
+            {showOld && <div className="grid gap-4 md:grid-cols-2">{old.map(card)}</div>}
+          </div>
+        )}
       </section>
 
       <form

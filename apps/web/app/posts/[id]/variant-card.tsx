@@ -72,8 +72,10 @@ export function VariantCard(props: {
   }, [variant.id, variant.status, onChange]);
 
   useEffect(() => {
-    void loadSlots();
-    const timer = setInterval(() => void loadSlots(), 5000);
+    // A failed refresh (API restarting, laptop asleep) is skipped; the next one tries again.
+    const refresh = () => void loadSlots().catch(() => undefined);
+    refresh();
+    const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
   }, [loadSlots]);
 

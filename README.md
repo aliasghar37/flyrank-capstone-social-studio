@@ -19,7 +19,7 @@ restart. This project is the reliable core:
 ```mermaid
 flowchart LR
     A["Blog post<br/>URL or Markdown"] --> B["API<br/>ingest + store"]
-    B --> C["Variant generation<br/>template or Groq"]
+    B --> C["Variant generation<br/>templates or Gemini"]
     C --> D["Constraint validation<br/>pure code"]
     D --> E["Human review<br/>draft / approved / rejected"]
     E --> F["Durable scheduler<br/>PostgreSQL job store"]
@@ -92,7 +92,7 @@ Open:
 - API health: <http://localhost:4000/health>
 - Platform profiles: <http://localhost:4000/api/platforms>
 
-The defaults (`AUTH_MODE=dev`, `LLM_PROVIDER=template`) need no API keys. Telegram, X and LinkedIn use mock adapters. Real Discord publishing needs your own webhook URL in `.env`.
+The defaults need no API keys: variants come from built-in templates. Telegram, X and LinkedIn use mock adapters. Real Discord publishing needs your own webhook URL in `.env`.
 
 ## Local development (without rebuilding containers)
 
@@ -153,6 +153,24 @@ rules they broke. If the post already has live variants, the call returns
 variants are kept and listed under `skipped`). Every variant is
 checked by the validator in `packages/shared/src/validator.ts` before it is stored; a variant
 that breaks a rule is never stored and is logged in `generation_runs`.
+
+### Optional: AI text with Gemini
+
+AI is off by default. It is used only when both values are set in `.env`:
+
+```bash
+GEMINI_API_KEY=your_key          # free key: https://aistudio.google.com/apikey
+LLM_MODEL=gemini-3.5-flash-lite
+```
+
+Restart the API after changing them (`docker compose up -d api`). Leave the key empty and everything
+works with the templates.
+
+With AI on, each platform gets its own text, and `?regenerate=true` gives a new version. The post text
+is sent to Google. AI text passes the same validator, plus one more rule: every number must be in the
+stored post (`number_not_in_source`). Text that breaks a rule is sent back once with the broken rules.
+If it still fails, or Gemini cannot be reached, the template is used for that platform and the response
+lists it under `fallbacks`. A regenerate that cannot use AI keeps an existing AI draft. `generation_runs` records the model, attempts and token counts.
 
 A hand-written variant goes through the same check:
 
@@ -300,7 +318,8 @@ platform's `retry_after` if longer); other `4xx` fail it. A timeout after sendin
   schedule, cancel, resolve) but has no automated UI tests; the API tests cover the behaviour.
 - Delayed jobs fire within about a second of `scheduledAt`. If Redis is down when a slot is
   scheduled, the slot still exists and the reconciler picks it up within 30 s.
-- Variants are generated from templates only; the optional Groq engine is not wired yet.
+- The AI number check covers digits and number words, not names, claims or words like "half", so a
+  person still reviews every draft. Free Gemini limits apply; when they are reached, templates are used.
 - Auth middleware and Clerk are not wired; `AUTH_MODE=dev` is the only working path.
 - Discord is the only real target in use, and needs your own webhook. Telegram, X and LinkedIn are mocks.
 - Real Discord publishing is **at-most-once** in the ambiguity window. Discord
